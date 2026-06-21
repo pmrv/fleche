@@ -38,6 +38,12 @@ Welcome to the **Fleche** library documentation.
 
 .. toctree::
    :maxdepth: 2
+   :caption: Recipes
+
+   recipes/files_and_paths
+
+.. toctree::
+   :maxdepth: 2
    :caption: Digests
    :hidden:
 
@@ -78,6 +84,7 @@ Welcome to the **Fleche** library documentation.
    dev/custom_digests
    dev/extending_destructurer
    dev/function_profile
+   dev/path_storage
    dev/ssh_cache
    dev/sql_test_backends
    dev/storage_hierarchy
@@ -97,6 +104,7 @@ Welcome to the **Fleche** library documentation.
    notebooks/CacheStack
    notebooks/TransferWorkflow
    notebooks/ConcurrentExecution
+   notebooks/Files
 
 .. toctree::
    :maxdepth: 2
