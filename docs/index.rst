@@ -32,6 +32,7 @@ Welcome to the **Fleche** library documentation.
    :hidden:
 
    usage/tldr
+   usage/purity
    usage/helpers
    usage/file_semantics
    usage/lazy_call
@@ -106,6 +107,7 @@ Welcome to the **Fleche** library documentation.
    notebooks/TransferWorkflow
    notebooks/ConcurrentExecution
    notebooks/Files
+   notebooks/PathsInContainers
 
 .. toctree::
    :maxdepth: 2
