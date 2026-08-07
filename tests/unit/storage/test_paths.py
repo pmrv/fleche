@@ -1,11 +1,15 @@
+import collections
 import gc
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from fleche.digest import digest
+from collections import namedtuple
+
+from fleche.digest import digest, Indigestible
 from fleche.storage import ValueMixin, DestructuringMixin
 from fleche.storage.memory import MemoryBackend
 from fleche.storage.destructuring import DigestedMapping
@@ -346,6 +350,9 @@ class _Fields:
     b: object = None
 
 
+_Bundle = namedtuple("_Bundle", ["out", "score"])
+
+
 class _Opaque:
     """Not a container a destructuring save looks inside."""
 
@@ -367,7 +374,28 @@ def test_find_path_finds_a_bare_path(tmp_path):
         pytest.param(lambda p: _Fields(a=1, b={"deep": [p]}), id="dataclass-field"),
     ],
 )
-def test_find_path_descends_the_containers_a_save_descends(tmp_path, wrap):
+def test_find_path_descends_the_containers_digest_descends(tmp_path, wrap):
+    assert find_path(wrap(tmp_path)) is tmp_path
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda p: _Bundle(p, 0.5), id="namedtuple"),
+        pytest.param(lambda p: {p}, id="set"),
+        pytest.param(lambda p: frozenset({p}), id="frozenset"),
+        pytest.param(lambda p: [_Bundle(p, 0.5)], id="namedtuple-in-list"),
+    ],
+)
+def test_find_path_descends_containers_destructuring_treats_as_opaque(tmp_path, wrap):
+    """The guard must be broader than destructuring, or it lets the bug back in.
+
+    Destructuring stores a namedtuple / set verbatim, but ``digest`` recurses
+    into both and *reads the file* — so a path hidden in one still decides the
+    key.  A caller that cannot honour path semantics across a machine boundary
+    has to see it, or the far side digests the same name against its own
+    filesystem and the ``digest(x) == save_value(x)`` seal breaks silently.
+    """
     assert find_path(wrap(tmp_path)) is tmp_path
 
 
@@ -383,13 +411,97 @@ def test_find_path_returns_none_without_a_path(value):
     assert find_path(value) is None
 
 
-def test_find_path_stops_at_opaque_values(tmp_path):
-    """A Path inside a plain object is stored as part of that object.
+def test_find_path_stops_where_digest_stops(tmp_path):
+    """A plain object is `Indigestible`, so no path inside it can decide a key.
 
-    ``find_path`` mirrors the destructuring walk exactly: what it does not
-    descend into, path storage does not intercept either.
+    This is the boundary: ``find_path`` follows ``digest``, and ``digest``
+    cannot see into an arbitrary object either — it raises rather than
+    reading the file.  Nothing to warn about, so nothing to report.
     """
     assert find_path(_Opaque(tmp_path)) is None
+    with pytest.raises(Indigestible):
+        digest(_Opaque(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda p: collections.deque([p]), id="deque"),
+        pytest.param(lambda p: [collections.deque([0, p])], id="deque-in-list"),
+        pytest.param(lambda p: collections.OrderedDict(k=p), id="ordereddict"),
+        pytest.param(lambda p: collections.defaultdict(list, k=p), id="defaultdict"),
+        pytest.param(lambda p: collections.Counter({p: 1}), id="counter-key"),
+        pytest.param(lambda p: collections.ChainMap({"k": p}), id="chainmap"),
+        pytest.param(lambda p: array_like(p), id="object-array-elementwise"),
+    ],
+)
+def test_find_path_descends_any_re_iterable_container(tmp_path, wrap):
+    """An allowlist of concrete types is the bug in slower motion.
+
+    ``digest``'s ``Iterable`` arm walks *anything* iterable and reads the file,
+    so a path in a ``deque`` decides the key exactly as much as one in a list.
+    Enumerating ``list``/``tuple``/``set``/``frozenset`` covered the containers
+    that happened to be in mind and let the next one through.
+    """
+    assert find_path(wrap(tmp_path)) is tmp_path
+
+
+def array_like(p):
+    """A re-iterable custom container — the case no allowlist can anticipate."""
+
+    class _Rows:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def __iter__(self):
+            return iter(self._rows)
+
+    return _Rows([0, p])
+
+
+def test_find_path_looks_inside_object_arrays_only(tmp_path):
+    """Arrays are walked exactly as far as their digest reads elements.
+
+    fleche-numpy hashes a numeric buffer whole, so nothing in one can decide a
+    key and walking it would be pure cost.  A ``dtype=object`` array is
+    digested element by element — a path in one is read like a path in a list.
+    """
+    assert find_path(np.array([tmp_path, 1], dtype=object)) is tmp_path
+    assert find_path(np.array([[1, [tmp_path]]], dtype=object)) is tmp_path
+    assert find_path(np.arange(10)) is None
+    assert find_path(np.array(["a", "b"])) is None
+
+    record = np.zeros(1, dtype=[("n", int), ("where", object)])
+    record["where"][0] = tmp_path
+    assert find_path(record) is tmp_path
+
+
+def test_find_path_looks_inside_pandas_object_data(tmp_path):
+    """fleche-pandas digests object columns and labels element by element too."""
+    pd = pytest.importorskip("pandas")
+    assert find_path(pd.Series([tmp_path, 1], dtype=object)) is tmp_path
+    assert find_path(pd.Index([tmp_path], dtype=object)) is tmp_path
+    assert find_path(pd.Series([1.0], index=pd.Index([tmp_path], dtype=object))) is tmp_path
+    assert find_path(pd.DataFrame({"n": [1], "where": [tmp_path]})) is tmp_path
+    assert find_path(pd.DataFrame({"n": [1]}, index=pd.Index([tmp_path], dtype=object))) is tmp_path
+    assert find_path(pd.DataFrame({"n": [1, 2], "x": [0.5, 1.5]})) is None
+    assert find_path(pd.Series([1, 2])) is None
+
+
+def test_find_path_does_not_materialize_a_huge_range():
+    """``range`` holds ints by construction; walking one is pure cost.
+
+    Guarded explicitly because the walk pushes elements onto a list, so a
+    large range would exhaust memory rather than merely be slow.
+    """
+    assert find_path([range(10**9)]) is None
+
+
+def test_find_path_does_not_consume_a_generator(tmp_path):
+    """Walking must not have the side effect of exhausting a one-shot iterable."""
+    gen = (x for x in [tmp_path])
+    find_path(gen)
+    assert list(gen) == [tmp_path]
 
 
 def test_find_path_terminates_on_a_cycle(tmp_path):

@@ -1284,3 +1284,22 @@ def test_committing_a_path_result_is_rejected(remote, a_file):
         prepared.commit(a_file)
 
 
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda p: _Bundle(p, 0.5), id="namedtuple"),
+        pytest.param(lambda p: {p}, id="set"),
+    ],
+)
+def test_paths_hidden_in_destructuring_opaque_containers_are_refused(
+    remote, server_cache, a_file, wrap
+):
+    """Destructuring stores these verbatim, but `digest` reads the file anyway.
+
+    So the far side would digest the same name against its own filesystem —
+    the guard has to follow `digest`, not destructuring, or the seal breaks
+    exactly as it did before.
+    """
+    with pytest.raises(RemotePathUnsupported):
+        remote.save_value(wrap(a_file))
+    assert not server_cache.values.storage

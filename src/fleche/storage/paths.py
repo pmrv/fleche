@@ -1,31 +1,48 @@
+import dataclasses
 import os
 import sys
+from collections.abc import Iterable, Mapping
+from numbers import Number
 from pathlib import Path
 from typing import Any
 import tempfile
 import weakref
 
 from . import base
-from . import destructuring
+from .. import _attrs
 from .. import digest
 
 
 def find_path(value: Any) -> Path | None:
-    """Return a :class:`~pathlib.Path` a save of *value* would reach, if any.
+    """Return a :class:`~pathlib.Path` :func:`~fleche.digest.digest` would read, if any.
 
-    Walks *value* exactly the way a destructuring save does — via
-    :func:`~fleche.storage.destructuring.child_slots`, so lists, tuples,
-    dicts, dataclasses, and ``attrs`` instances are descended into and
-    everything else is a leaf — and stops at the first ``Path`` it reaches,
-    returning ``None`` if the value carries no path at all.  Which path comes
-    back when there are several is unspecified: this answers "is there one",
-    and the path itself is there to name in the resulting error.
+    Stops at the first ``Path`` reachable inside *value*, returning ``None``
+    if there is none.  Which one comes back when there are several is
+    unspecified: this answers "is there one", and the path itself is there to
+    name in the resulting error.
 
     This is a *predicate helper*, not part of the storage protocol: it exists
     so a caller that cannot honour path semantics (notably
     :class:`fleche.remote.SshCache`, where a path's meaning does not survive
     the hop to another filesystem) can detect the situation up front instead
     of silently storing something else.  Shared cycles are visited once.
+
+    **The walk deliberately mirrors** :func:`~fleche.digest.digest`, **not
+    destructuring**, and that difference is the whole point.  Destructuring
+    treats namedtuples, sets, and frozensets as opaque, but ``digest``
+    recurses into all of them and *reads the file* — so a path hidden in one
+    still decides the key.  Locally that is harmless, because the process
+    computing the digest is the one holding the file.  Across a machine
+    boundary it is not: the far side would digest the same name against its
+    own filesystem, which is exactly the ``digest(x) == save_value(x)`` break
+    the caller is trying to prevent.  Mirroring destructuring here would let
+    ``Bundle(path, 0.5)`` through and reintroduce it.
+
+    Mirroring means mirroring ``digest``'s *containers*, not a list of them:
+    the iterable arm below walks anything iterable, as ``digest`` does, and
+    skips only what ``digest`` itself never looks inside.  An allowlist of
+    concrete types is the same bug in slower motion — it covers ``list`` and
+    ``tuple`` and lets a ``deque`` through.
     """
     seen: set[int] = set()
     stack: list[Any] = [value]
@@ -33,13 +50,67 @@ def find_path(value: Any) -> Path | None:
         item = stack.pop()
         if isinstance(item, Path):
             return item
+        if isinstance(item, (digest.Digest, Number, str, bytes, bytearray)):
+            continue
         if id(item) in seen:
             continue
         seen.add(id(item))
-        slots = destructuring.child_slots(item)
-        if slots:
-            stack.extend(child for _, child in slots)
+        if isinstance(item, Mapping):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif dataclasses.is_dataclass(item) and not isinstance(item, type):
+            stack.extend(getattr(item, f.name) for f in dataclasses.fields(item))
+        elif _attrs.is_attrs_instance(item):
+            stack.extend(v for _, v in _attrs.field_items(item))
+        elif isinstance(item, Iterable):
+            # ``digest``'s ``Iterable`` arm walks *any* iterable, so this one
+            # has to as well: a path in a ``deque`` decides the key exactly as
+            # much as one in a list, and an allowlist of concrete types silently
+            # stops covering whatever a caller reaches for next.  Three
+            # exclusions, each mirroring something ``digest`` does earlier:
+            #
+            # * numpy and pandas containers — digested by their sister
+            #   package's hook, never by the ``Iterable`` arm.  The hook hashes
+            #   a numeric buffer whole and reads only ``dtype=object`` elements
+            #   one by one, so those are all that is walked.
+            # * ``range`` — its elements are ``int`` by construction, and
+            #   materializing ``range(10**9)`` onto the stack to learn that
+            #   would be a denial of service.
+            # * one-shot iterators, which are their own ``__iter__``.  Walking
+            #   a generator consumes it; ``digest`` has already done so by the
+            #   time a value could ship, so there is nothing left in one for us
+            #   to find anyway.
+            if digest._sister_package(type(item)) is not None:
+                stack.extend(_object_elements(item))
+                continue
+            if isinstance(item, range):
+                continue
+            try:
+                if iter(item) is item:
+                    continue
+            except TypeError:
+                continue
+            stack.extend(item)
     return None
+
+
+def _object_elements(array: Any) -> list:
+    """The Python objects a numpy or pandas container holds.
+
+    Duck-typed, since fleche imports neither package.  A ``DataFrame`` or
+    ``Series`` is taken apart into its labels and its object-typed data, which
+    come back here as an ``Index`` or ``ndarray``; any other array-like yields
+    its elements only if its dtype can hold objects.
+    """
+    if hasattr(array, "columns"):  # DataFrame
+        return [array.index, array.columns, array.select_dtypes(include="object").to_numpy()]
+    if hasattr(array, "index") and hasattr(array, "to_numpy"):  # Series
+        return [array.index, array.to_numpy()]
+    if not getattr(getattr(array, "dtype", None), "hasobject", False):
+        return []
+    if hasattr(array, "to_numpy"):  # Index
+        array = array.to_numpy()
+    return array.ravel().tolist()
 
 
 class TempPath(type(Path())):  # ty: ignore[unsupported-base]
