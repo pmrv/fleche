@@ -586,7 +586,7 @@ class DestructuringMixin(base.ValueStorage):
         Raises:
             KeyError: if *key* is not present in the underlying backend.
         """
-        return self._raw_sub_digests(super().load(key))
+        return self._raw_sub_digests(self.load_raw(key))
 
     def count_reuses(self) -> Counter[digest.Digest]:
         """Return a counter of how many times each stored key is referenced as a sub-component.
@@ -614,7 +614,7 @@ class DestructuringMixin(base.ValueStorage):
         """
         counts: Counter[digest.Digest] = Counter({key: 0 for key in self.list()})
         for key in list(counts):
-            for sub in self._raw_sub_digests(super().load(key)):
+            for sub in self._raw_sub_digests(self.load_raw(key)):
                 if sub in counts:
                     counts[sub] += 1
         return counts

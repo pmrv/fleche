@@ -429,6 +429,17 @@ class ValueStorage(KeyManagement):
     @abstractmethod
     def load(self, key: Digest | str) -> Any: ...
 
+    def load_raw(self, key: Digest | str) -> Any:
+        """The entry exactly as stored, with no mending applied.
+
+        ``load`` mends: destructured children are rewired in, a stored path is
+        materialized into a temp tree.  That resolves the child references
+        away, so the reference walks behind ``gc`` and ``count_reuses`` read
+        through this instead.  Mending layers override ``load`` only;
+        :class:`ValueMixin` overrides this with the bare backend read.
+        """
+        return self.load(key)
+
     def _raw_sub_digests(self, raw: Any) -> set[Digest]:
         """Digests referenced by a raw stored entry.
 
@@ -470,6 +481,9 @@ class ValueMixin(ValueStorage, StorageBackend):
             return self.put(value, key)
 
     def load(self, key: Digest | str) -> Any:
+        return self.load_raw(key)
+
+    def load_raw(self, key: Digest | str) -> Any:
         with self._operation_context(key):
             key = self._normalize_key(key)
             logger.debug("Loading value with key %s", key)
