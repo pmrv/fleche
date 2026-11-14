@@ -207,7 +207,7 @@ def test_gc_walks_a_record_holding_one_stored_and_one_inlined_slot(result):
     key = cache.save(Call(name="f", arguments={"x": 1}, result=result))
 
     result_key = cache.calls.load(key).result
-    slots = cache.values.storage[result_key].child_items()
+    slots = cache.values.load_raw(result_key).child_items()
     assert [isinstance(child, Digest) for _, child in slots].count(False) == 1, (
         f"no slot was inlined in {slots} — the mixed shape this test exists for "
         "was not built"
@@ -220,6 +220,111 @@ def test_gc_walks_a_record_holding_one_stored_and_one_inlined_slot(result):
     assert cache.load(key).result == result
 
 
+# ---- Path values: blob records reference their content, and gc must see it ----
+
+
+@pytest.fixture
+def path_cache():
+    return Cache(values=ValueMemory({}), calls=CallMemory({}))
+
+
+@pytest.fixture
+def a_file(tmp_path):
+    f = tmp_path / "data.txt"
+    f.write_text("file content")
+    return f
+
+
+@pytest.fixture
+def a_tree(tmp_path):
+    d = tmp_path / "tree"
+    (d / "sub").mkdir(parents=True)
+    (d / "top.txt").write_text("top")
+    (d / "sub" / "leaf.bin").write_bytes(b"leaf")
+    return d
+
+
+@pytest.mark.parametrize("which", ["file", "tree", "both-nested"])
+def test_gc_keeps_the_content_behind_a_stored_path(path_cache, a_file, a_tree, which):
+    """A stored path is a name plus a *reference*; gc must follow the reference.
+
+    The blob records carry the digests of the content ``bytes``.  If the walk
+    cannot see them the content looks unreferenced, gc reclaims it, and the
+    entry is destroyed — the load then raises ``KeyError``, which the wrapper
+    reports as an ordinary cache miss, so the loss is silent.
+    """
+    result = {"file": a_file, "dir": a_tree} if which == "both-nested" else (
+        a_file if which == "file" else a_tree
+    )
+    call = Call(name="f", arguments={"x": 1}, result=result)
+    key = path_cache.save(call)
+
+    assert path_cache.gc() == set()
+
+    loaded = path_cache.load(key).result
+    if which == "file":
+        assert loaded.read_text() == "file content"
+    elif which == "tree":
+        assert (loaded / "top.txt").read_text() == "top"
+        assert (loaded / "sub" / "leaf.bin").read_bytes() == b"leaf"
+    else:
+        assert loaded["file"].read_text() == "file content"
+        assert (loaded["dir"] / "sub" / "leaf.bin").read_bytes() == b"leaf"
+
+
+def test_gc_still_evicts_an_orphaned_path(path_cache, a_file):
+    """The fix must not make path content unconditionally reachable."""
+    orphan = path_cache.values.save(a_file)
+    assert orphan in path_cache.gc()
+
+
+def test_child_digests_reports_a_blob_s_content(path_cache, a_file, a_tree):
+    """The blob layer declares its own references, unmended."""
+    file_key = path_cache.values.save(a_file)
+    assert path_cache.values.child_digests(file_key), "FileBlob reported no children"
+
+    tree_key = path_cache.values.save(a_tree)
+    children = path_cache.values.child_digests(tree_key)
+    assert len(children) == 2, "DirectoryBlob should reference both of its entries"
+
+
+def test_reachability_walk_does_not_materialize_paths(path_cache, a_file, monkeypatch):
+    """Inspecting the graph must not build temp trees for every stored path.
+
+    ``child_digests`` reads through ``load_raw``, so the path layer's
+    materialization is skipped: gc over a large cache would otherwise copy
+    every stored file to disk just to ask what it points at.
+    """
+    from fleche.storage import paths as paths_mod
+
+    path_cache.save(Call(name="f", arguments={"x": 1}, result=a_file))
+
+    calls = []
+    real = paths_mod.TempPath.mkdtemp
+    monkeypatch.setattr(
+        paths_mod.TempPath, "mkdtemp",
+        classmethod(lambda cls: (calls.append(1), real())[1]),
+    )
+    path_cache.gc()
+    path_cache.values.count_reuses()
+    assert calls == [], f"walk materialized {len(calls)} temp tree(s)"
+
+
+def test_gc_keeps_the_content_behind_a_path_used_as_a_mapping_key(path_cache, a_file):
+    """``{input_file: answer}`` — the natural result shape for a file-keyed job.
+
+    The key digests to a ``FileBlob``, which references its content bytes in
+    turn, so two entries hang off the key alone.  Nothing else in the record
+    points at them: the values here are inlined scalars.
+    """
+    key = path_cache.save(Call(name="f", arguments={"x": 1}, result={a_file: 7}))
+
+    reclaimed = path_cache.gc()
+
+    assert reclaimed == set()
+    ((loaded_path, value),) = path_cache.load(key).result.items()
+    assert value == 7
+    assert loaded_path.read_text() == "file content"
 # ---- Tests below exercise GC's tolerance of entries vanishing mid-sweep ----
 #
 # `gc()` is a three-pass mark-and-sweep over live storage: it lists call keys
@@ -369,7 +474,7 @@ def test_gc_follows_a_custom_destructurer_s_wrapper(pair_destructurer):
     key = cache.save(Call(name="f", arguments={"x": 1}, result=value))
 
     result_key = cache.values.save(value)
-    assert isinstance(cache.values.storage[result_key], DigestedPair), (
+    assert isinstance(cache.values.load_raw(result_key), DigestedPair), (
         "the custom destructurer did not run — the test proves nothing"
     )
     # Identity, not cardinality: a wrapper reporting the right *number* of wrong
@@ -387,120 +492,6 @@ def test_gc_follows_a_custom_destructurer_s_wrapper(pair_destructurer):
 
     assert reclaimed == set()
     assert cache.load(key).result == value
-
-
-def test_gc_omits_values_evicted_concurrently_from_its_result():
-    """A value that disappears before GC evicts it is not reported as evicted.
-
-    The returned set is GC's record of what it actually removed; a key that a
-    concurrent sweep already took raises ``KeyError`` on ``evict`` and must be
-    left out rather than double-counted.
-    """
-
-    class AlreadyGoneValueMemory(ValueMemory):
-        """Value storage that reports every eviction as a lost race."""
-
-        __hash__ = object.__hash__
-
-        def evict(self, key):
-            raise KeyError(key)
-
-    cache = Cache(values=AlreadyGoneValueMemory({}), calls=CallMemory({}))
-    orphan = cache.values.save("nobody references me")
-
-    evicted = cache.gc()
-
-    assert evicted == set()
-    assert orphan in cache.values.list()
-
-# ---- Path values: blob records reference their content, and gc must see it ----
-
-
-@pytest.fixture
-def path_cache():
-    return Cache(values=ValueMemory({}), calls=CallMemory({}))
-
-
-@pytest.fixture
-def a_file(tmp_path):
-    f = tmp_path / "data.txt"
-    f.write_text("file content")
-    return f
-
-
-@pytest.fixture
-def a_tree(tmp_path):
-    d = tmp_path / "tree"
-    (d / "sub").mkdir(parents=True)
-    (d / "top.txt").write_text("top")
-    (d / "sub" / "leaf.bin").write_bytes(b"leaf")
-    return d
-
-
-@pytest.mark.parametrize("which", ["file", "tree", "both-nested"])
-def test_gc_keeps_the_content_behind_a_stored_path(path_cache, a_file, a_tree, which):
-    """A stored path is a name plus a *reference*; gc must follow the reference.
-
-    The blob records carry the digests of the content ``bytes``.  If the walk
-    cannot see them the content looks unreferenced, gc reclaims it, and the
-    entry is destroyed — the load then raises ``KeyError``, which the wrapper
-    reports as an ordinary cache miss, so the loss is silent.
-    """
-    result = {"file": a_file, "dir": a_tree} if which == "both-nested" else (
-        a_file if which == "file" else a_tree
-    )
-    call = Call(name="f", arguments={"x": 1}, result=result)
-    key = path_cache.save(call)
-
-    assert path_cache.gc() == set()
-
-    loaded = path_cache.load(key).result
-    if which == "file":
-        assert loaded.read_text() == "file content"
-    elif which == "tree":
-        assert (loaded / "top.txt").read_text() == "top"
-        assert (loaded / "sub" / "leaf.bin").read_bytes() == b"leaf"
-    else:
-        assert loaded["file"].read_text() == "file content"
-        assert (loaded["dir"] / "sub" / "leaf.bin").read_bytes() == b"leaf"
-
-
-def test_gc_still_evicts_an_orphaned_path(path_cache, a_file):
-    """The fix must not make path content unconditionally reachable."""
-    orphan = path_cache.values.save(a_file)
-    assert orphan in path_cache.gc()
-
-
-def test_child_digests_reports_a_blob_s_content(path_cache, a_file, a_tree):
-    """The blob layer declares its own references, unmended."""
-    file_key = path_cache.values.save(a_file)
-    assert path_cache.values.child_digests(file_key), "FileBlob reported no children"
-
-    tree_key = path_cache.values.save(a_tree)
-    children = path_cache.values.child_digests(tree_key)
-    assert len(children) == 2, "DirectoryBlob should reference both of its entries"
-
-
-def test_reachability_walk_does_not_materialize_paths(path_cache, a_file, monkeypatch):
-    """Inspecting the graph must not build temp trees for every stored path.
-
-    ``child_digests`` reads through ``load_raw``, so the path layer's
-    materialization is skipped: gc over a large cache would otherwise copy
-    every stored file to disk just to ask what it points at.
-    """
-    from fleche.storage import paths as paths_mod
-
-    path_cache.save(Call(name="f", arguments={"x": 1}, result=a_file))
-
-    calls = []
-    real = paths_mod.TempPath.mkdtemp
-    monkeypatch.setattr(
-        paths_mod.TempPath, "mkdtemp",
-        classmethod(lambda cls: (calls.append(1), real())[1]),
-    )
-    path_cache.gc()
-    path_cache.values.count_reuses()
-    assert calls == [], f"walk materialized {len(calls)} temp tree(s)"
 
 
 # ---- Calls in flight: prepared arguments are roots until commit or abandon ----
@@ -711,3 +702,26 @@ def test_gc_may_evict_a_value_stored_but_not_yet_registered(gc_cache, monkeypatc
 
     assert digest("an argument") in evicted
     assert gc_cache.load(out["key"]).arguments["x"] == digest("an argument")
+def test_gc_omits_values_evicted_concurrently_from_its_result():
+    """A value that disappears before GC evicts it is not reported as evicted.
+
+    The returned set is GC's record of what it actually removed; a key that a
+    concurrent sweep already took raises ``KeyError`` on ``evict`` and must be
+    left out rather than double-counted.
+    """
+
+    class AlreadyGoneValueMemory(ValueMemory):
+        """Value storage that reports every eviction as a lost race."""
+
+        __hash__ = object.__hash__
+
+        def evict(self, key):
+            raise KeyError(key)
+
+    cache = Cache(values=AlreadyGoneValueMemory({}), calls=CallMemory({}))
+    orphan = cache.values.save("nobody references me")
+
+    evicted = cache.gc()
+
+    assert evicted == set()
+    assert orphan in cache.values.list()

@@ -472,7 +472,7 @@ def test_count_reuses_dict_keys_and_values_counted():
 
     assert hits[inner_key] == 1
     # The key half.  Without this line, dropping the keys from
-    # DigestedDict.child_items passes the whole suite.
+    # DigestedMapping.child_items passes the whole suite.
     assert hits[digest(1)] == 1
 
 
@@ -521,26 +521,26 @@ def test_child_items_declares_every_slot_with_its_label():
     """
     ds = make_ds(remaining_depth=0)
 
-    iterable = ds.storage[ds.save([1, 2])]
+    iterable = ds.load_raw(ds.save([1, 2]))
     assert isinstance(iterable, DigestedIterable)
     assert iterable.child_items() == [(None, digest(1)), (None, digest(2))]
 
     # Keys first, then values: a key stored under its own digest is a child too.
-    mapping = ds.storage[ds.save({1: [2, 3]})]
-    assert isinstance(mapping, DigestedDict)
+    mapping = ds.load_raw(ds.save({1: [2, 3]}))
+    assert isinstance(mapping, DigestedMapping)
     assert mapping.child_items() == [(None, digest(1)), (None, digest([2, 3]))]
 
     # At the default depth a record keeps whichever slots were small enough to
     # inline, so this also pins "every slot, whether or not it holds a Digest".
     shallow = make_ds(remaining_depth=1)
-    fields = shallow.storage[shallow.save(Holder(small=7, big=[1, 2, 3]))]
+    fields = shallow.load_raw(shallow.save(Holder(small=7, big=[1, 2, 3])))
     assert isinstance(fields, DigestedDataclass)
     assert fields.child_items() == [("small", 7), ("big", digest([1, 2, 3]))]
 
     # Same for a mapping, whose halves inline independently: here the key is
     # written out and the value is not.
-    mixed = shallow.storage[shallow.save({("a", "b"): 1})]
-    assert isinstance(mixed, DigestedDict)
+    mixed = shallow.load_raw(shallow.save({("a", "b"): 1}))
+    assert isinstance(mixed, DigestedMapping)
     assert mixed.child_items() == [(None, digest(("a", "b"))), (None, 1)]
 
 
@@ -555,78 +555,6 @@ def test_an_incomplete_child_items_subclass_cannot_be_instantiated():
         type("Incomplete", (ChildItems,), {})()
 
 
-# ---- Inlined wrappers ----
-#
-# A wrapper shallow enough to be inlined into its parent can still hold a
-# reference further down.  Wrappers then mark the whole path from the entry's
-# root to the reference, plain subtrees stay plain, and load and GC descend
-# into the inlined wrappers.  Reachable with explicit Digest elements today.
-
-
-def test_inlined_wrapper_is_mended():
-    ds = make_ds(remaining_depth=2)
-    ref = ds.save((7, (8, 9)))
-    key = ds.save([[1, ref]])
-    raw = ds.storage[key]
-    assert isinstance(raw, DigestedIterable)
-    assert isinstance(raw.items[0], DigestedIterable)
-    assert ds.load(key) == [[1, (7, (8, 9))]]
-    assert key == digest([[1, ref]])
-
-
-def test_wrappers_mark_only_the_path_to_a_reference():
-    ds = make_ds(remaining_depth=4)
-    ref = ds.save((7, (8, 9)))
-    value = [0, [1, [2, ref]], [3, 4]]
-    key = ds.save(value)
-    raw = ds.storage[key]
-    assert set(ds.storage) == {key, ref}
-    assert isinstance(raw.items[1], DigestedIterable)
-    assert isinstance(raw.items[1].items[1], DigestedIterable)
-    assert raw.items[2] == [3, 4] and type(raw.items[2]) is list
-    assert ds.load(key) == [0, [1, [2, (7, (8, 9))]], [3, 4]]
-
-
-def test_inlined_wrapper_in_dict_and_dataclass():
-    @dataclass
-    class Box:
-        inner: list
-
-    ds = make_ds(remaining_depth=3)
-    ref = ds.save((7, (8, 9)))
-    value = {"a": Box([1, ref]), "b": 2}
-    key = ds.save(value)
-    loaded = ds.load(key)
-    assert loaded == {"a": Box([1, (7, (8, 9))]), "b": 2}
-    assert ds.child_digests(key) == {ref}
-
-
-def test_inlined_tuple_wrapper_as_dict_key():
-    ds = make_ds(remaining_depth=2)
-    ref = ds.save((7, (8, 9)))
-    key = ds.save({(1, ref): 2})
-    assert ds.load(key) == {(1, (7, (8, 9))): 2}
-    assert ds.child_digests(key) == {ref}
-
-
-def test_references_in_inlined_wrappers_are_children():
-    ds = make_ds(remaining_depth=2)
-    ref = ds.save((7, (8, 9)))
-    key = ds.save([[1, ref]])
-    assert ds.child_digests(key) == {ref}
-    assert ds.count_reuses()[ref] == 1
-
-
-def test_gc_keeps_value_referenced_from_inlined_wrapper():
-    from fleche.caches import Cache
-    from fleche.call import Call
-    from fleche.storage.memory import CallMemory, ValueMemory
-
-    cache = Cache(values=ValueMemory({}, remaining_depth=2), calls=CallMemory({}))
-    ref = cache.values.save((7, (8, 9)))
-    cache.save(Call(name="f", arguments={"x": 1}, result=[[1, ref]]))
-    cache.gc()
-    assert cache.values.load(ref) == (7, (8, 9))
 # ---- Mapping subclass destructuring ----
 # DigestedMapping is generic over Mapping, mirroring how DigestedIterable is
 # generic over list/tuple: ``sunder`` and ``mend`` reconstruct via
@@ -766,3 +694,75 @@ def test_list_subclass_is_opaque(ds):
 # DirectoryBlob is now an opaque type owned by PathValueMixin (see
 # tests/unit/storage/test_paths.py for its end-to-end coverage).  DestructuringMixin
 # leaves it alone — no match arm catches it — so it has no presence here.
+# ---- Inlined wrappers ----
+#
+# A wrapper shallow enough to be inlined into its parent can still hold a
+# reference further down.  Wrappers then mark the whole path from the entry's
+# root to the reference, plain subtrees stay plain, and load and GC descend
+# into the inlined wrappers.  Reachable with explicit Digest elements today.
+
+
+def test_inlined_wrapper_is_mended():
+    ds = make_ds(remaining_depth=2)
+    ref = ds.save((7, (8, 9)))
+    key = ds.save([[1, ref]])
+    raw = ds.storage[key]
+    assert isinstance(raw, DigestedIterable)
+    assert isinstance(raw.items[0], DigestedIterable)
+    assert ds.load(key) == [[1, (7, (8, 9))]]
+    assert key == digest([[1, ref]])
+
+
+def test_wrappers_mark_only_the_path_to_a_reference():
+    ds = make_ds(remaining_depth=4)
+    ref = ds.save((7, (8, 9)))
+    value = [0, [1, [2, ref]], [3, 4]]
+    key = ds.save(value)
+    raw = ds.storage[key]
+    assert set(ds.storage) == {key, ref}
+    assert isinstance(raw.items[1], DigestedIterable)
+    assert isinstance(raw.items[1].items[1], DigestedIterable)
+    assert raw.items[2] == [3, 4] and type(raw.items[2]) is list
+    assert ds.load(key) == [0, [1, [2, (7, (8, 9))]], [3, 4]]
+
+
+def test_inlined_wrapper_in_dict_and_dataclass():
+    @dataclass
+    class Box:
+        inner: list
+
+    ds = make_ds(remaining_depth=3)
+    ref = ds.save((7, (8, 9)))
+    value = {"a": Box([1, ref]), "b": 2}
+    key = ds.save(value)
+    loaded = ds.load(key)
+    assert loaded == {"a": Box([1, (7, (8, 9))]), "b": 2}
+    assert ds.child_digests(key) == {ref}
+
+
+def test_inlined_tuple_wrapper_as_dict_key():
+    ds = make_ds(remaining_depth=2)
+    ref = ds.save((7, (8, 9)))
+    key = ds.save({(1, ref): 2})
+    assert ds.load(key) == {(1, (7, (8, 9))): 2}
+    assert ds.child_digests(key) == {ref}
+
+
+def test_references_in_inlined_wrappers_are_children():
+    ds = make_ds(remaining_depth=2)
+    ref = ds.save((7, (8, 9)))
+    key = ds.save([[1, ref]])
+    assert ds.child_digests(key) == {ref}
+    assert ds.count_reuses()[ref] == 1
+
+
+def test_gc_keeps_value_referenced_from_inlined_wrapper():
+    from fleche.caches import Cache
+    from fleche.call import Call
+    from fleche.storage.memory import CallMemory, ValueMemory
+
+    cache = Cache(values=ValueMemory({}, remaining_depth=2), calls=CallMemory({}))
+    ref = cache.values.save((7, (8, 9)))
+    cache.save(Call(name="f", arguments={"x": 1}, result=[[1, ref]]))
+    cache.gc()
+    assert cache.values.load(ref) == (7, (8, 9))

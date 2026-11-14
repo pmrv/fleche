@@ -94,15 +94,15 @@ class Digested(base.ChildItems, ABC):
 class DigestedIterable(Digested):
     items: list | tuple
 
-    def __hash__(self):
-        # Forward the hash of the underlying container: if it was a dict key (a
-        # tuple), the wrapper inlined in its place must be a valid key as well.
-        return hash((type(self), self.items))
     def __repr__(self):
         # Surface the inner container type (list / tuple / subclass) which is
         # part of the wrapper's identity but invisible in a bare [...] / (...) repr.
         inner = list.__repr__(list(self.items))
         return f"DigestedIterable[{type(self.items).__name__}]({inner})"
+    def __hash__(self):
+        # Forward the hash of the underlying container: if it was a dict key (a
+        # tuple), the wrapper inlined in its place must be a valid key as well.
+        return hash((type(self), self.items))
 
     def underlying(self):
         return self.items
