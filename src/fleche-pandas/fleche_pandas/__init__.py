@@ -154,11 +154,6 @@ digest_hooks = [
 ]
 
 
-def _leaf(intern, value):
-    """Destructurer for an atomic value: depth 0, inlined like an ``int``."""
-    return value, 0
-
-
 def _pandas_size(value) -> int:
     # Bytes-ish: memory_usage without deep is cheap, but object columns count
     # their references only.
@@ -169,11 +164,16 @@ def _pandas_size(value) -> int:
     return int(value.memory_usage(deep=False))
 
 
+def _leaf(intern, value):
+    """Destructurer for a pandas container: depth 0, inlined like an ``int``."""
+    return value, 0, _pandas_size(value)
+
+
 def _is_pandas_container(value: Any) -> bool:
     return isinstance(value, (pd.DataFrame, pd.Series, pd.Index))
 
 
 #: The destructurers fleche loads from this package's ``fleche``/``destructure`` entry point:
 #: DataFrames, Series and Indexes are leaves, inlined into their parent like an ``int``.
-destructurers = [(_is_pandas_container, _leaf, _pandas_size)]
+destructurers = [(_is_pandas_container, _leaf)]
 

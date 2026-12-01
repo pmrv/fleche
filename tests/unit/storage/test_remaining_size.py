@@ -1,8 +1,8 @@
 """``remaining_size``: a value holding about that many bytes gets an entry of its own (#1063).
 
-A node's size is its own bytes-ish estimate (``size`` on its destructurer, ``len``
-for ``bytes``/``str``, a word for other scalars) plus the sizes of the children
-inlined into it; a child stored apart counts nothing.  Splitting by size adds
+A node's size is the bytes-ish estimate its destructurer returns next to its depth
+(``len`` for ``bytes``/``str``, a word for other scalars): its own plus the sizes of
+the children inlined into it; a child stored apart counts nothing.  Splitting by size adds
 to ``remaining_depth``: a node is inlined only while under both.
 """
 
@@ -80,7 +80,7 @@ def test_the_top_level_value_is_stored_once():
     assert set(vm.storage) == {key}
 
 
-def test_namedtuples_count_their_fields():
+def test_namedtuples_count_their_scalar_fields():
     from collections import namedtuple
 
     Pair = namedtuple("Pair", "a b")
@@ -116,19 +116,20 @@ def fresh_registry(monkeypatch):
 
 
 def test_a_registered_size_counts(fresh_registry):
-    destructuring.register_destructurer(lambda v: isinstance(v, Blob), lambda intern, v: (v, 0), lambda v: v.size)
+    destructuring.register_destructurer(lambda v: isinstance(v, Blob), lambda intern, v: (v, 0, v.size))
     vm, key = store([Blob(8), Blob(7)], remaining_depth=DEEP, remaining_size=8)
     assert vm.child_digests(key) == {digest(Blob(8))}
 
 
 def test_registered_sizes_add_up_in_a_parent(fresh_registry):
-    destructuring.register_destructurer(lambda v: isinstance(v, Blob), lambda intern, v: (v, 0), lambda v: v.size)
+    destructuring.register_destructurer(lambda v: isinstance(v, Blob), lambda intern, v: (v, 0, v.size))
     inner = [Blob(5), Blob(5)]  # 10 together; the int counts a word, 8
     vm, key = store([inner, 1], remaining_depth=DEEP, remaining_size=9)
     assert vm.child_digests(key) == {digest(inner)}
 
 
-def test_without_a_size_a_type_counts_nothing(fresh_registry):
+def test_a_legacy_pair_counts_size_zero(fresh_registry):
+    """Destructurers written before sizes return (result, depth); they keep working."""
     destructuring.register_destructurer(lambda v: isinstance(v, Blob), lambda intern, v: (v, 0))
     vm, key = store([Blob(1 << 20)], remaining_depth=DEEP, remaining_size=1)
     assert set(vm.storage) == {key}
@@ -136,7 +137,7 @@ def test_without_a_size_a_type_counts_nothing(fresh_registry):
 
 def test_entry_points_may_carry_a_size(fresh_registry):
     fresh_registry.setattr(destructuring, "_ENTRY_POINTS_LOADED", False)
-    entry = (lambda v: isinstance(v, Blob), lambda intern, v: (v, 0), lambda v: v.size)
+    entry = (lambda v: isinstance(v, Blob), lambda intern, v: (v, 0, v.size))
     fresh_registry.setattr(
         destructuring.importlib.metadata, "entry_points",
         lambda **kw: [SimpleNamespace(value="blob:destructurers", load=lambda: [entry])],

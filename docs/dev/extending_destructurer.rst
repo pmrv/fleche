@@ -36,12 +36,15 @@ fleche registers them once, before the first save of any destructuring store,
 so they apply from the first value on.  fleche-numpy registers its
 ``dtype=object`` array destructurer this way.
 
-An entry may carry a third element, ``size(value) -> int``, for the store's
-``remaining_size``: an estimate of how many bytes *value* holds itself (the
-children its destructurer interns add their own).  It is bytes-ish, not exact:
-read it from what is cheap, such as an array's ``nbytes``, never by
-serializing the value, and accept that it may be off by a good margin.
-Without it, the value counts as holding nothing itself.
+A destructurer reports a size next to the depth: it returns
+``(result, depth, size)``, and so does ``intern`` for each child.  *size* is
+an estimate of the bytes *result* holds once inlined, its own plus what
+``intern`` reported for its children (a child stored apart reports 0), and it
+only matters to stores with ``remaining_size`` set.  It is bytes-ish, not
+exact: read it from what is cheap, such as an array's ``nbytes``, never by
+serializing the value, and accept that it may be off by a good margin.  A
+destructurer that returns a ``(result, depth)`` pair, as those written before
+sizes do, counts as size 0.
 
 Before reaching for this function, consider whether implementing
 ``__digest__`` (or ``add_hook``, see :doc:`custom_digests`) on the type in
@@ -51,12 +54,12 @@ rather than being pickled as a single opaque blob.
 
 **Contract for** ``sunder_fn``
 
-The function must have the signature ``(intern, value) -> (result, depth)``
+The function must have the signature ``(intern, value) -> (result, depth, size)``
 where:
 
 - ``intern`` is :meth:`~fleche.storage.destructuring.DestructuringMixin._intern_rec`
-  — call it on each child value and collect the returned ``(child, depth)``
-  pairs.
+  — call it on each child value and collect the returned ``(child, depth, size)``
+  triples.
 - ``result`` must be either the plain value (when all children are inlined,
   i.e. no child returned a :class:`~fleche.digest.Digest`) or a new
   :class:`~fleche.storage.destructuring.Digested` subclass instance wrapping
@@ -64,6 +67,8 @@ where:
 - ``depth`` must be ``1 + max(child_depths)`` when children were processed,
   ``0`` when the value has no children to split, or ``float("inf")`` when the
   value cannot be handled.
+- ``size`` is the bytes-ish estimate described above: the value's own plus
+  ``sum(child_sizes)``.
 
 The usual way to satisfy that contract is *not* to write ``sunder_fn`` by
 hand.  :meth:`~fleche.storage.destructuring.Digested.sunder` is already a

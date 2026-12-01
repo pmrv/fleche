@@ -16,7 +16,7 @@ import numpy as np
 
 from fleche.storage.destructuring import Digested
 
-__all__ = ["DigestedArray", "array_size", "destructurers", "leaf"]
+__all__ = ["DigestedArray", "array_leaf", "destructurers", "leaf"]
 
 
 def _filled(array: np.ndarray, children) -> np.ndarray:
@@ -77,17 +77,17 @@ def _is_plain_array(value: Any) -> bool:
 
 
 def leaf(intern, value):
-    """Destructurer for an atomic value: depth 0, inlined like an ``int``."""
-    return value, 0
+    """Destructurer for an atomic value: depth 0, inlined like an ``int``, of unknown size."""
+    return value, 0, 0
 
 
-def array_size(value: np.ndarray) -> int:
-    """Bytes-ish size of a plain array: its ``nbytes``."""
-    return value.nbytes
+def array_leaf(intern, value: np.ndarray):
+    """Destructurer for a plain array: depth 0, inlined like an ``int``; its ``nbytes`` as size."""
+    return value, 0, value.nbytes
 
 
 #: The destructurers fleche loads from this package's ``fleche``/``destructure`` entry point.
 destructurers = [
     (_is_object_array, DigestedArray.sunder),
-    (_is_plain_array, leaf, array_size),
+    (_is_plain_array, array_leaf),
 ]
