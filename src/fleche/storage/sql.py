@@ -9,7 +9,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from .base import Intent, KeyManagement, CallStorage, register_storage
 from .thread_safe import PerKeyLockMixin
-from ..call import DigestedCall, QueryCall
+from ..call import DigestedCall, QueryCall, metadata_matches
 from ..digest import Digest, DIGEST_LENGTH, digest
 
 from pyiron_snippets.import_alarm import ImportAlarm
@@ -571,27 +571,10 @@ class Sql(PerKeyLockMixin, CallStorage):
 
             keys = [Digest(k) for (k,) in self._local.session.execute(stmt).all()]
 
-        # Yield loaded calls using existing loader (ensures metadata returned too)
-        def meta_matches(call: DigestedCall) -> bool:
-            specs = template.metadata
-            if not specs:
-                return True
-            for mname, filters in specs.items():
-                data = (call.metadata or {}).get(mname)
-                if data is None:
-                    return False
-                for kk, vv in (filters or {}).items():
-                    if vv is None:
-                        if kk not in data:
-                            return False
-                    else:
-                        if data.get(kk) != vv:
-                            return False
-            return True
-
+        # The SQL filters above only narrow the candidates; metadata_matches decides.
         for k in keys:
             c = self.load(k)
-            if meta_matches(c):
+            if metadata_matches(template.metadata, c.metadata):
                 yield c
 
 

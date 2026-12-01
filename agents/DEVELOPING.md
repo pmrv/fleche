@@ -190,21 +190,24 @@ Values and calls are stored separately so call records are queryable without des
 - `query.py` — `QueryIterator.calls` is a zero-arg factory, so an iterator is re-iterable and reflects current cache state.
   `.table()` shrinks keys to unambiguous prefixes by default (`shrink_keys=False` on big caches) and prefixes clashing argument names with `a_`.
   `latest`/`oldest` need `Runtime` metadata: `ValueError` if no match carries it, `IndexError` if nothing matches.
+  `sorted()` requires a key — `LazyCall` has no ordering, so a keyless sort could only raise.
 - `metadata.py` — `@configurable` registers a `MetaData` class in `CONFIGURABLE` under its PascalCase name (what TOML uses) and sets `name` to the lowercase name;
   `Tags` needs constructor args, so it is not configurable.
   Static schemas live in `_keys: ClassVar`, which a test checks against `pre`/`post` output.
   `Runtime.cputime`/`systime` include child processes and are omitted (not `None`) where `resource` is missing.
 - `config.py` — loading and round-tripping, see [Config](#config).
   Named caches are interned in `_live_caches` (the default also under `None`), so a name always returns one instance and SSH/file backends aren't reopened.
+  `redact_config` returns a copy of a `cache_to_config` result without credentials (`SENSITIVE_CONFIG_KEYS`, URL passwords);
+  a backend whose config carries a new credential key adds it to that set.
 - `security.py` — `SignedBytes` HMAC is hex-encoded so it never contains the pickle STOP byte, which is how `loads` finds the signature.
   Only pickle-family backends sign;
-  the first key signs and all keys verify;
-  a `SignatureError` surfaces as `KeyError` (a miss).
+  the first key signs and all keys verify.
+  `pickle_file._from_file` maps `SignatureMismatch` (well-formed signature no held key verifies) to `UnverifiedEntry` and any other `SignatureError` (malformed) to `CorruptEntry` — both read as a miss, but only the latter is evicted.
 - `executor.py` — `wrap_executor` patches `.submit`: cached calls return a completed `Future`, and every other callable is `BoundWrapper`-bound so nested fleche calls see the active cache.
 - `__main__.py` — `python -m fleche remote --serve`, routed here rather than `python -m fleche.remote` so `runpy` doesn't import `remote.py` twice.
 - `remote.py` — `SshCache` forwards every cache op over one persistent SSH subprocess with length-prefixed **cloudpickle** frames.
   The `info` handshake warns on version skew and caches `read_only`;
-  `info()` output is redacted (secret keys, URL passwords) because it is ordinary user-visible data.
+  `info()` output is redacted (secret keys, URL passwords) with `config.redact_config` because it is ordinary user-visible data.
   Server `_REMOTE_METHODS` and client `_CLIENT_METHODS` change together (#737).
   `prepare` ships the `Call` and gets back the sealed `DigestedCall`;
   `save(prepared)` is two RPCs, and a failure between them leaves a `gc`-able orphan.
@@ -259,6 +262,8 @@ Values and calls are stored separately so call records are queryable without des
   `regression/test_sql_non_sqlite_backends.py::test_concurrent_processes_on_fresh_database` pins both against real servers.
 - `destructuring.py` — `DestructuringMixin` stores containers, dataclasses and attrs instances as separately stored parts (`remaining_depth`), composed **above** `ValueMixin`.
   `Digested*` markers keep digest equivalence via `__digest__` and rebuild fields via `object.__new__` + `__setattr__`, so `init=False`/`InitVar`/frozen/slots round-trip.
+  Records whose class resolves any pickle hook (`__getstate__`, `__setstate__`, `__reduce__`, ...) to something other than `object`'s are never claimed by the dataclass/attrs predicates, so they are stored whole and the serializer runs the hooks (#1104);
+  that includes the hooks dataclasses writes for frozen slotted classes and attrs for slotted ones (attrs' `__setstate__` resets `cache_hash`), so `attrs.define` records are stored whole.
   Wrappers mark exactly the path from an entry's root to each reference: in `sunder` an inlined wrapper child counts as a reference,
   `Digested.get` mends nested wrappers, and `_raw_sub_digests` searches them, so `child_digests` and `gc` see references held through an inlined wrapper;
   `DigestedIterable` hashes via its underlying container, so an inlined tuple wrapper stays a valid dict key.
@@ -343,7 +348,8 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
 ## Other directories
 
 - `docs/` — Sphinx;
-  `docs/digests/digest_equivalence` covers stdlib types, while `numpy` and `pandas` each get a standalone page, documenting the `fleche-numpy` and `fleche-pandas` sister packages.
+  `docs/digests/digest_equivalence` covers stdlib types, while `numpy`,
+  `pandas` and `ase` each get a standalone page documenting how the sister package digests and stores its types, collected under `docs/plugins.rst` together with the entry-point mechanism (`docs/digests/entry_points.rst`).
   `docs/figures/` SVGs are checked in (the RTD builder has no `dot`), and `gen_diagrams.py` also refreshes the PNGs embedded in `notebooks/Destructuring.ipynb`.
   `docs/notebooks/` is symlinks, so a new notebook needs one.
 - `.github/workflows/` — `test-minimum-deps.yml` uses `uv pip install --resolution lowest-direct` (not `uv sync`, whose lock floats deps up) in a venv pinned to the `requires-python` floor — keep the pin in sync.
@@ -368,6 +374,8 @@ Git history is the changelog — no PR numbers, dates or release versions here.
   `BackgroundSaveMixin` #447 for off-hot-path I/O.
 - Performance (#625, read its newest comment;
   #440): raw-bytes digests behind a `hash_version` bump, `blake2b` switch (#615), double cache+storage locking, HDF5 open per access, `Sql` fsync per key.
+  `Sql` call-store size (#1101, measured schema variants in the issue): hex-text digests are stored 2–3× per row;
+  BLOB digests plus composite `WITHOUT ROWID` keys shrink it ~2.3×, with no `hash_version` bump, but existing DBs need a schema version and a copy migration.
 - Cold value tier for HPC (#552).
 - Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
 - Path handling (#516, #517, #522, #33): files stored by content, restored as `TempPath`s;
@@ -384,15 +392,20 @@ Git history is the changelog — no PR numbers, dates or release versions here.
   off by default).
   Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
   whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.
+  Records whose class has pickle hooks are stored whole (no field-level dedup);
+  #1106 tracks getting the dedup back by destructuring along `__reduce_ex__` instead of `fields()`.
+  #1084 (sub-issue) is the mid-term follow-up: destructure pandas and ASE objects along their digest structure instead of the depth-0 stopgap;
+  `Atoms` digests already compose from part digests, a `DataFrame`'s does not (row-wise `hash_pandas_object`), so that side needs a `hash_version` bump + `redigest`, or a wrapper carrying the saved digest (relaxing the `Digested` contract).
   A 16-store production census (in the thread) supports depth 0 for plain arrays: duplication from inlining is small (≤ ~5 % of reachable store bytes) and sits in small arrays a size threshold would miss, while per-file overhead dominates — except when a large leaf is both a top-level result and nested in another result, which only the size split catches.
-  `Digest` elements stay back-references, and returning them as data is a caller bug, not a reason for a `Ref` type (census: zero dangling references, no caller returns digests as data).
+  `Digest` elements stay back-references, so a result that contains a `Digest` as data saves fine but can never be loaded (#1108 is the field report: `.load()` raises `KeyError`, or would silently return the wrong object on a key collision);
+  whether that warrants a private marker type, a save-time refusal or a `str` conversion is undecided — the earlier census argued no caller returns digests as data, which #1108 disproves.
 
 **Known bugs**: #826 gc vs `PreparedCall`;
+#1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);
 #916 `.query()` with `hash_version=False`/`hash_module=False` (fix on branch `fix/query-hash-flags-916`);
 #918 destructuring ignores digest hooks;
-#883 custom destructurers hide children from `gc`;
 #1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
 also #790, #218).
 
@@ -401,9 +414,9 @@ also #790, #218).
 **Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960, #961;
 `caches.py` #688, #710, #711, #761, #762, #789, #809, #920, #921;
 `config.py` #708, #884, #922;
-`remote.py` #737, #832, #835, #944;
+`remote.py` #737, #832, #944;
 `digest.py` #834, #923;
-`storage/` #739, #760, #790, #833, #866, #974, #975;
+`storage/` #739, #760, #790, #833, #974, #975;
 `metadata.py` #902;
 `query.py` #962;
 tests/tooling #791, #867, #869, #886, #899, #982, #983;
