@@ -564,9 +564,6 @@ StrQueryType = None | digest.Digest | str
 def metadata_matches(specs: dict[str, dict[str, Any]] | None, metadata: dict[str, dict[str, Any]] | None) -> bool:
     """Check stored call *metadata* against the metadata filters of a query template.
 
-    The single definition of metadata matching, shared by :meth:`QueryCall.matches` and the client-side check of
-    backends that prefilter in the store (:meth:`fleche.storage.sql.Sql.query`).
-
     Every metadata name in *specs* must be present in *metadata*; an empty or ``None`` filter dict asks for that
     presence only.  Within a name, a ``None`` filter value requires the key to be present, any other value requires
     the stored value to compare equal.
