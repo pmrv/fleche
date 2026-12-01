@@ -76,8 +76,9 @@ for the syntax.
 Folding by size
 ---------------
 
-Folding by depth puts a large value inside every entry that holds it.  The
-optional ``remaining_size`` setting of the value backend bounds that: a value gets an entry of its own once it holds about
+Depth ignores how big a value is.  With ``remaining_depth = 1`` a large array
+is inlined into its parent like an integer, so every entry that holds the array
+stores a copy of it.  The optional ``remaining_size`` setting of the value backend bounds that: a value gets an entry of its own once it holds about
 ``remaining_size`` bytes.  A value holds its own bytes plus those of the
 children inlined into it.  A child with an entry of its own adds nothing, since
 its parent keeps only its digest.  Small values thus fold upward until together
