@@ -421,9 +421,9 @@ class DestructuringMixin(base.ValueStorage):
     """
 
     remaining_depth: int = 1
-    # A value gets an entry of its own once it holds about remaining_size bytes or more:
-    # its own size plus that of the children inlined into it.  Sizes are bytes-ish
-    # estimates (see register_destructurer); None never splits by size.
+    # When set, size replaces depth: a value gets an entry of its own once it holds
+    # about remaining_size bytes or more, its own size plus that of the children
+    # inlined into it.  Sizes are bytes-ish estimates (see register_destructurer).
     remaining_size: int | None = None
 
     def __post_init__(self, *args, **kwargs):
@@ -444,10 +444,11 @@ class DestructuringMixin(base.ValueStorage):
     ) -> tuple[Any, int | float, int]:
         """Post-order traversal: recurse to leaves, decide inline-vs-store on the way back up.
 
-        Returns ``(result, depth, size)``.  *result* is the plain value when it is inlined
-        into its parent (``depth < remaining_depth`` and, with ``remaining_size`` set,
-        ``size < remaining_size``) or a :class:`~fleche.digest.Digest` when it was written
-        to storage separately.  *depth* counts levels up from the leaves; *size* is the
+        Returns ``(result, depth, size)``.  *result* is a :class:`~fleche.digest.Digest`
+        when the value was written to storage separately, otherwise the plain value,
+        inlined into its parent.  Without ``remaining_size`` a value is written
+        separately once ``depth >= remaining_depth``.  With it, once
+        ``size >= remaining_size``, or when it is opaque (depth inf).  *depth* counts levels up from the leaves; *size* is the
         bytes-ish size the value adds to its parent: its own plus that of the children
         inlined into it, and 0 when stored apart, since the parent only holds its digest.
         Every node in the structure is visited exactly once (O(n)).
@@ -479,9 +480,14 @@ class DestructuringMixin(base.ValueStorage):
                         value, depth = result
                     break
 
-        if depth < self.remaining_depth and (
-            self.remaining_size is None or size < self.remaining_size
-        ):
+        limit = self.remaining_size
+        if limit is None:
+            split = depth >= self.remaining_depth
+        else:
+            # Size decides.  An opaque value (depth inf) has no size to read, so it
+            # keeps an entry of its own, as it does without remaining_size.
+            split = size >= limit or depth == float("inf")
+        if not split:
             return value, depth, size
         return super().save(value, key), depth, 0
 

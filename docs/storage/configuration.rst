@@ -352,8 +352,7 @@ Key descriptions
     (int, default ``1``) — destructuring depth; see `Destructuring`_ below.
 
 ``remaining_size``
-    (int, bytes, default unset) — a value holding about this many bytes or
-    more, its inlined children included, gets an entry of its own; see
+    (int, bytes, default unset) — destructure by size instead of depth; see
     `Destructuring`_ below.
 
 Multi-bagging (``bagofholding_hdf``)
@@ -414,10 +413,7 @@ storage entries rather than storing them as one blob — see :doc:`destructuring
 for the full explanation, with figures.
 
 The optional ``remaining_depth`` key (integer, default ``1``) controls the
-granularity; see :doc:`destructuring` for the depth rule.  The optional
-``remaining_size`` key (integer bytes, unset by default) gives a value an
-entry of its own once it holds about that many bytes, the children inlined
-into it included; see :doc:`destructuring`.
+granularity; see :doc:`destructuring` for the depth rule.
 
 Example:
 
@@ -426,8 +422,23 @@ Example:
    [mycache]
    values.type = "cloudpickle"
    values.root = "~/.cache/fleche/values"
-   values.remaining_depth = 4      # fold records up to four levels deep into one entry
-   values.remaining_size = 32768   # but no more than about 32 KiB per entry
+   values.remaining_depth = 0   # split every element into its own entry
+   calls.type = "cloudpickle"
+   calls.root = "~/.cache/fleche/calls"
+
+The optional ``remaining_size`` key (integer, in bytes, unset by default)
+splits by size instead: a value gets an entry of its own once it holds about
+that many bytes.  When it is set, ``remaining_depth`` has no effect; see
+:doc:`destructuring` for the size rule.  A file system's block size, often
+32 KiB, is a natural choice, since a smaller entry still occupies a whole
+block:
+
+.. code-block:: toml
+
+   [mycache]
+   values.type = "cloudpickle"
+   values.root = "~/.cache/fleche/values"
+   values.remaining_size = 32768   # entries of about 32 KiB
    calls.type = "cloudpickle"
    calls.root = "~/.cache/fleche/calls"
 
