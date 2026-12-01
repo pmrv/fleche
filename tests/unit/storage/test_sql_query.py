@@ -5,7 +5,7 @@ from hypothesis import given, settings, strategies as st
 from fleche.storage.sql import Sql
 from fleche.storage import ValueMemory
 from fleche.caches import Cache
-from fleche.call import Call, QueryCall
+from fleche.call import Call, QueryCall, metadata_matches
 from fleche.digest import Digest, digest
 
 
@@ -620,3 +620,70 @@ def test_find_by_metadata_no_matches_returns_empty(store):
     assert (
         names == set()
     ), "No call has tags.project == 'gamma'; result set must be empty"
+
+
+# ---------------------------------------------------------------------------
+# Consistency: SQL metadata filters vs QueryCall.matches()
+# ---------------------------------------------------------------------------
+
+_META_NAMES = ["tags", "flags"]
+_META_KEYS = ["k1", "k2"]
+_META_VALUES = st.one_of(
+    st.sampled_from(["alpha", "beta"]),
+    st.booleans(),
+    st.integers(0, 2),
+    st.sampled_from([0.5, 1.5]),
+    st.lists(st.integers(0, 1), max_size=2),
+)
+_stored_metadata = st.dictionaries(
+    st.sampled_from(_META_NAMES),
+    st.dictionaries(st.sampled_from(_META_KEYS), _META_VALUES, max_size=2),
+    max_size=2,
+)
+# None is the presence filter, on a key (as a value) or on a whole name (as the filter dict).
+_metadata_specs = st.dictionaries(
+    st.sampled_from(_META_NAMES),
+    st.one_of(
+        st.none(),
+        st.dictionaries(st.sampled_from(_META_KEYS), st.one_of(st.none(), _META_VALUES), max_size=2),
+    ),
+    max_size=2,
+)
+
+
+@settings(deadline=None)
+@given(st.lists(_stored_metadata, min_size=1, max_size=6), _metadata_specs)
+def test_sql_metadata_query_matches_call_matches(stored_metadata, specs):
+    """Sql.query returns exactly the calls QueryCall.matches accepts, whether or not a filter is pushed down."""
+    store = Sql()  # in-memory sqlite
+    calls = [
+        Call(name="f", arguments={"i": digest(i)}, metadata=metadata, result=None)
+        for i, metadata in enumerate(stored_metadata)
+    ]
+    for c in calls:
+        store.save(c)
+
+    template = QueryCall(metadata=specs)
+    expected = {c.to_lookup_key() for c in calls if template.matches(c)}
+    assert {c.to_lookup_key() for c in store.query(template)} == expected
+
+
+@pytest.mark.parametrize(
+    "specs, metadata, expected",
+    [
+        (None, None, True),
+        ({}, {"tags": {"a": 1}}, True),
+        ({"tags": {}}, None, False),
+        ({"tags": None}, {"tags": {}}, True),
+        ({"tags": {}}, {"other": {}}, False),
+        ({"tags": {"a": None}}, {"tags": {"a": None}}, True),
+        ({"tags": {"a": None}}, {"tags": {"b": 1}}, False),
+        ({"tags": {"a": 1}}, {"tags": {"a": 1, "b": 2}}, True),
+        ({"tags": {"a": 1}}, {"tags": {"a": 2}}, False),
+        ({"tags": {"a": 1}}, {"tags": {}}, False),
+        ({"tags": {"a": [1, 2]}}, {"tags": {"a": [1, 2]}}, True),
+        ({"tags": {"a": 1}, "flags": {}}, {"tags": {"a": 1}}, False),
+    ],
+)
+def test_metadata_matches(specs, metadata, expected):
+    assert metadata_matches(specs, metadata) is expected

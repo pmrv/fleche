@@ -560,6 +560,33 @@ class LazyCall:
 AnyQueryType = None | digest.Digest | Any
 StrQueryType = None | digest.Digest | str
 
+
+def metadata_matches(specs: dict[str, dict[str, Any]] | None, metadata: dict[str, dict[str, Any]] | None) -> bool:
+    """Check stored call *metadata* against the metadata filters of a query template.
+
+    The single definition of metadata matching, shared by :meth:`QueryCall.matches` and the client-side check of
+    backends that prefilter in the store (:meth:`fleche.storage.sql.Sql.query`).
+
+    Every metadata name in *specs* must be present in *metadata*; an empty or ``None`` filter dict asks for that
+    presence only.  Within a name, a ``None`` filter value requires the key to be present, any other value requires
+    the stored value to compare equal.
+    """
+    if not specs:
+        return True
+    metadata = metadata or {}
+    for mname, filters in specs.items():
+        data = metadata.get(mname)
+        if data is None:
+            return False
+        for kk, vv in (filters or {}).items():
+            if vv is None:
+                if kk not in data:
+                    return False
+            elif data.get(kk) != vv:
+                return False
+    return True
+
+
 @dataclass
 class QueryCall:
     name: StrQueryType = None
@@ -604,19 +631,7 @@ class QueryCall:
                 if not none_or_equal(v, other.arguments[k]):
                     return False
 
-        if self.metadata:
-            for mname, filters in self.metadata.items():
-                data = other.metadata.get(mname)
-                if data is None:
-                    return False
-                for kk, vv in (filters or {}).items():
-                    if vv is None:
-                        if kk not in data:
-                            return False
-                    else:
-                        if data.get(kk) != vv:
-                            return False
-        return True
+        return metadata_matches(self.metadata, other.metadata)
 
 
 AnyCall = Call | LazyCall
