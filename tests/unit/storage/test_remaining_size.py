@@ -135,13 +135,6 @@ def test_registered_sizes_add_up_in_a_parent(fresh_registry):
     assert vm.child_digests(key) == {digest(inner)}
 
 
-def test_a_legacy_pair_counts_size_zero(fresh_registry):
-    """Destructurers written before sizes return (result, depth); they keep working."""
-    destructuring.register_destructurer(lambda v: isinstance(v, Blob), lambda intern, v: (v, 0))
-    vm, key = store([Blob(1 << 20)], remaining_depth=DEEP, remaining_size=1)
-    assert set(vm.storage) == {key}
-
-
 def test_entry_points_may_carry_a_size(fresh_registry):
     fresh_registry.setattr(destructuring, "_ENTRY_POINTS_LOADED", False)
     entry = (lambda v: isinstance(v, Blob), lambda intern, v: (v, 0, v.size))

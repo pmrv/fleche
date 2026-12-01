@@ -36,16 +36,6 @@ fleche registers them once, before the first save of any destructuring store,
 so they apply from the first value on.  fleche-numpy registers its
 ``dtype=object`` array destructurer this way.
 
-A destructurer reports a size next to the depth: it returns
-``(result, depth, size)``, and so does ``intern`` for each child.  *size* is
-an estimate of the bytes *result* holds once inlined, its own plus what
-``intern`` reported for its children (a child stored apart reports 0), and it
-only matters to stores with ``remaining_size`` set.  It is bytes-ish, not
-exact: read it from what is cheap, such as an array's ``nbytes``, never by
-serializing the value, and accept that it may be off by a good margin.  A
-destructurer that returns a ``(result, depth)`` pair, as those written before
-sizes do, counts as size 0.
-
 Before reaching for this function, consider whether implementing
 ``__digest__`` (or ``add_hook``, see :doc:`custom_digests`) on the type in
 question is sufficient.  Destructurer registration is only necessary when a
@@ -64,16 +54,23 @@ where:
   i.e. no child returned a :class:`~fleche.digest.Digest`) or a new
   :class:`~fleche.storage.destructuring.Digested` subclass instance wrapping
   the children.
-- ``depth`` must be ``1 + max(child_depths)`` when children were processed,
-  ``0`` when the value has no children to split, or ``float("inf")`` when the
-  value cannot be handled.
-- ``size`` is the bytes-ish estimate described above: the value's own plus
-  ``sum(child_sizes)``.
+- ``depth`` and ``size`` describe *result* to its parent, which inlines it
+  only while both stay under the store's limits, ``remaining_depth`` and
+  ``remaining_size`` (see :doc:`../storage/destructuring`):
+
+  - ``depth`` counts levels up from the leaves: ``1 + max(child_depths)``
+    when children were processed, ``0`` when the value has no children to
+    split, or ``float("inf")`` when the value cannot be handled.
+  - ``size`` estimates the bytes *result* holds once inlined: its own plus
+    ``sum(child_sizes)``.  A child stored apart reports 0, since only its
+    digest stays behind.  The estimate is bytes-ish, not exact: read it from
+    what is cheap, such as an array's ``nbytes``, never by serializing the
+    value, and accept that it may be off by a good margin.
 
 The usual way to satisfy that contract is *not* to write ``sunder_fn`` by
 hand.  :meth:`~fleche.storage.destructuring.Digested.sunder` is already a
 concrete template method on the ABC: it enumerates child slots, interns each
-one, computes the depth, and picks the inline-vs-store branch for you.  Pass
+one, computes depth and size, and picks the inline-vs-store branch for you.  Pass
 ``YourDigested.sunder`` as the ``sunder_fn`` and implement the three abstract
 classmethod hooks it dispatches to:
 

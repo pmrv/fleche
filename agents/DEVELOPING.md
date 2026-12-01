@@ -275,8 +275,7 @@ Values and calls are stored separately so call records are queryable without des
   `_load_entry_points` registers them once, before the first `DestructuringMixin.save`, since destructuring decides before anything is digested and so cannot wait for digest's lazy entry-point load.
   fleche-numpy uses it for `dtype=object` arrays (`fleche_numpy.destructure.DigestedArray`) and makes other arrays without object fields leaves (depth 0);
   fleche-pandas makes `DataFrame`/`Series`/`Index` leaves, fleche-ase an `Atoms` without a live calculator (one other than `SinglePointCalculator`).
-  `intern` (`_intern_rec`) and every destructurer return `(result, depth, size)`: size travels up like depth, a bytes-ish estimate of what the value holds once inlined (its own plus its inlined children's, 0 when stored apart);
-  a destructurer returning a legacy `(result, depth)` pair counts size 0 (checked inline in `_intern_rec`), so fleche-numpy 1.1.0's `leaf` and downstream registrations keep working.
+  `intern` (`_intern_rec`) and every destructurer return `(result, depth, size)`: size travels up like depth, a bytes-ish estimate of what the value holds once inlined (its own plus its inlined children's, 0 when stored apart).
   With the value backend's `remaining_size` set, a node is stored as its own entry once its size reaches it or its depth reaches `remaining_depth`, whichever comes first.
   `Digested` inherits `storage.base.ChildItems`: every record that holds other stored entries declares them once through the abstract `child_items()`, and the record-level `child_digests()` derives from it.
   `ValueStorage._raw_sub_digests` is one generic reader over that interface instead of a per-mixin `match`, so a wrapper registered via `register_destructurer` takes part in `gc`/`count_reuses` (#883, #905).

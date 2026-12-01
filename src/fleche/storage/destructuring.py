@@ -289,8 +289,7 @@ def register_destructurer(pred: Callable[[Any], bool], fn: Callable) -> None:
     the bytes *result* holds once inlined, its own plus what *intern* reported for
     its children.  The size is bytes-ish rather than exact: read it from what is
     cheap (an array's ``nbytes``), never by serializing the value.  It only matters
-    to stores with ``remaining_size`` set.  A ``(result, depth)`` pair, as
-    destructurers written before sizes return, counts as size 0.  Entries are appended after the
+    to stores with ``remaining_size`` set.  Entries are appended after the
     built-in ones; first match wins, so registering a handler for an entirely
     new container type is safe without displacing list/dict/dataclass/attrs.
     Call before any :class:`DestructuringMixin` instance is used.
@@ -472,11 +471,7 @@ class DestructuringMixin(base.ValueStorage):
         else:
             for pred, sunder_fn in _DESTRUCTURERS:
                 if pred(value):
-                    result = sunder_fn(self._intern_rec, value)
-                    if len(result) == 3:
-                        value, depth, size = result
-                    else:  # a (result, depth) pair from a destructurer written before sizes
-                        value, depth = result
+                    value, depth, size = sunder_fn(self._intern_rec, value)
                     break
 
         limit = self.remaining_size

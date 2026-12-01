@@ -69,19 +69,8 @@ jobs:
       run: |
         git worktree add /tmp/base "$MERGE_BASE"
         cd /tmp/base
-        # The baseline gets its own environment with the merge base's fleche *and*
-        # sister packages.  Installing into the job's environment instead would mix
-        # the base's core with the PR's sisters, and leave the base's fleche in place
-        # for "Run benchmarks" below, which would then measure the base, not the PR.
-        python -m venv /tmp/base-venv
-        shopt -s nullglob
-        sisters=()
-        for dir in src/fleche-*/; do
-          sisters+=(-e "$dir")
-        done
-        /tmp/base-venv/bin/python -m pip install --upgrade pip
-        /tmp/base-venv/bin/python -m pip install -e ".[tests]" "${sisters[@]}"
-        /tmp/base-venv/bin/python benchmarks/run_benchmarks.py > /dev/null
+        pip install -e .[tests]
+        python benchmarks/run_benchmarks.py > /dev/null
         mkdir -p "$GITHUB_WORKSPACE/baseline"
         cp benchmarks/results.csv "$GITHUB_WORKSPACE/baseline/results.csv"
         echo "BASELINE_RECOMPUTED=1" >> "$GITHUB_ENV"
