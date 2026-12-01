@@ -4,9 +4,9 @@
 ======================
 
 This page is a tour of :mod:`fleche.remote` for contributors hacking on the
-cross-machine cache.  End-user documentation lives in
-:doc:`/storage/configuration`; this page explains *how* the pieces fit
-together.
+cross-machine cache.  End-user configuration lives in
+:doc:`/storage/configuration` (see its ``type = "ssh"`` section); this page
+explains *how* the pieces fit together.
 
 Security model
 --------------
@@ -45,21 +45,25 @@ served cache back to the client.  The raw config contains credentials —
 signing keys (``secret_key``) as hex strings, and the SQL backend's
 ``url`` may include a database password in the userinfo component.
 ``_server_info()`` therefore walks the config through
-``_redact_config()`` before putting it on the wire: ``secret_key``
+:func:`~fleche.config.redact_config` before putting it on the wire: ``secret_key``
 values are replaced with ``"<redacted>"`` and URL passwords are masked
-to ``***``.  This matters because the client's DEBUG-level RPC tracing
-logs the full response payload — without the redactor, signing keys
-would land in any DEBUG log file by default.
+to ``***``.  This matters because ``info()``'s return value is
+ordinary user-visible data — a caller that prints or logs it (or the
+:ref:`info RPC <ssh-cache-info>` diagnostics flow) would otherwise leak
+credentials.  The client's own DEBUG-level RPC tracing (see *Client
+side* below) only ever logs the method name and an ``ok``/``err`` tag,
+never the response payload, so it is not the exposure path the
+redaction guards against.
 
 If you add a new storage type that round-trips credentials through
-``cache_to_config``, extend ``_SENSITIVE_CONFIG_KEYS`` to cover the new
-field name.
+``cache_to_config``, extend :data:`~fleche.config.SENSITIVE_CONFIG_KEYS`
+to cover the new field name.
 
 Version handshake
 ~~~~~~~~~~~~~~~~~
 
 The first cache operation on a fresh :class:`~fleche.remote.SshCache`
-implicitly fetches an :ref:`info <ssh-cache-internals>` dict via
+implicitly fetches an :ref:`info <ssh-cache-info>` dict via
 :meth:`fleche.remote.SshCache._ensure_handshake`, which calls
 ``_warn_on_version_skew()`` on the response.  Mismatched
 ``fleche_version`` or ``cloudpickle_version`` between client and server
@@ -106,10 +110,10 @@ One :class:`~fleche.remote.SshCache` owns exactly one
    client                                       remote
    ──────                                       ──────
 
-   SshCache.<op>(...)            <op> ∈ save / load / load_value /
-       │    ▲                            contains / expand / shrink /
-   call│    │return                      query / evict / info
-       ▼    │
+   SshCache.<op>(...)            <op> ∈ save / save_value / prepare /
+       │    ▲                            load / load_value / contains /
+   call│    │return                      expand / shrink / query /
+       ▼    │                            evict / info
    ┌──────────────────────┐                ┌─────────────────────┐
    │_SshConnection        │──(stdin) req──>│ python -m           │
    │                      │                │   fleche remote     │
@@ -198,6 +202,43 @@ Two pieces need server-side translation rather than raw passthrough:
   response, not streaming.  Large query results pay the cost up front in
   one frame.
 
+Two-phase save over the wire
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The two-phase save protocol (see :doc:`call_lifecycle`) needs special
+handling here, because a :class:`~fleche.call.PreparedCall` carries a
+``cache`` pointer and so must never cross the wire — the same constraint
+that forces ``_strip_cache()`` on the read path.
+
+:meth:`~fleche.remote.SshCache.prepare` is **one** round trip.  The whole
+:class:`~fleche.call.Call` ships out, the server runs ``cache.prepare(call)``
+to stash the argument values and seal the record, and only the sealed
+:class:`~fleche.call.DigestedCall` comes back.  The server drops its own
+``PreparedCall`` (``abandon`` is a no-op), and the client wraps the reply in
+a fresh ``PreparedCall`` bound to itself.  Against a read-only remote,
+``prepare`` short-circuits to the base digest-only admission *before*
+dispatching, so no trip is spent on a save the commit will reject anyway.
+
+:meth:`~fleche.remote.SshCache.save` on a ``PreparedCall`` is then **two**
+round trips, recreating ``Cache.save``'s ending:
+
+1. ``save_value`` stores the pending result and returns its digest.  This RPC
+   exists only in the wire protocol — it is the write-side counterpart of
+   ``load_value``.  Server-side, ``_save_value()`` routes through
+   ``cache.prepare(...)`` with a synthetic, never-committed call so that
+   wrappers and stacks direct the value to the same storage their real saves
+   use.  The value rides in the *result* position for its strict save
+   semantics; ``None`` — the one result a stash skips — rides as an argument
+   instead, since storing ``None`` cannot fail.
+2. ``save`` files the sealed record.
+
+A failure between the two trips leaves the value as a content-addressed
+orphan for ``gc``, exactly like any locally abandoned call.
+
+Because values travel by cloudpickle, a :class:`~pathlib.Path` argument
+ships its path *string*, not the file's content — paths over
+:class:`~fleche.remote.SshCache` are unsupported today.
+
 Client side
 ~~~~~~~~~~~
 
@@ -240,11 +281,17 @@ via :py:mod:`atexit` (the client's hook is registered on first
    :meth:`~fleche.remote.SshCache.info` and the
    :attr:`~fleche.remote.SshCache.read_only` property are not free: the
    first access fetches the server info dict over the wire (and drives
-   the version handshake).  The result is cached for the lifetime of
-   the connection, so only the first access pays; but a user poking
-   ``sc.read_only`` in a REPL should know it is a network round-trip,
-   not a local attribute.  :meth:`~fleche.remote.SshCache.reconnect`
-   invalidates the cache, so the next access re-fetches.
+   the version handshake). They differ after that first access, though:
+   ``read_only`` goes through the cached info dict, so only its first
+   read pays for a round-trip — later reads reuse the cached value.
+   ``info()`` itself defaults to ``refresh=True``, so it issues a fresh
+   RPC on **every** call unless you pass ``info(refresh=False)`` to
+   reuse the cached copy. A user poking ``sc.read_only`` or ``sc.info()``
+   in a REPL should know both are network round-trips at least once,
+   and ``info()`` by default is one every time.
+   :meth:`~fleche.remote.SshCache.reconnect` invalidates the cache, so
+   the next ``read_only`` access (or an ``info(refresh=False)`` call)
+   re-fetches.
 
 There is no automatic reconnect.  If the SSH subprocess dies — network
 hiccup, server reboot, idle timeout — every subsequent op raises
@@ -290,6 +337,8 @@ calls.
 Without ``workdir`` or ``setup_commands``, the server argv is passed
 directly to ``ssh`` as separate arguments, so SSH ``exec``\\ s it as-is
 — no remote shell is involved at all.
+
+.. _ssh-cache-info:
 
 Diagnostics: the ``info`` RPC
 -----------------------------

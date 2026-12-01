@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from hypothesis import given, settings, HealthCheck, strategies as st
 from fleche.storage import ChildItems, ValueMixin, DestructuringMixin
 from fleche.storage.memory import MemoryBackend
+from fleche.storage.base import ChildItems
 from fleche.storage.destructuring import (
     DigestedDataclass,
+    DigestedDict,
     DigestedIterable,
     DigestedMapping,
     Digested,
@@ -222,6 +224,9 @@ def test_remaining_depth_reduces_storage_slots():
     assert len(list(ds2.list())) < len(list(ds0.list()))
 
 
+# Draws from st_nested_values like test_count_reuses_nonnegative below, so the
+# same cold-runner deadline problem applies (seen at 404ms on CI).
+@settings(deadline=None)
 @given(
     value=st_nested_values,
     write_depth=st.integers(min_value=0, max_value=5),
@@ -320,13 +325,40 @@ def test_namedtuple_nested_in_list_not_destructured(ds):
     key = ds.save(data)
     raw = ds.storage[key]
     assert isinstance(raw, DigestedIterable)
-    # The namedtuple child should be stored separately as a Digest reference,
-    # but when retrieved it must still be a Point, not a plain tuple.
+    # At remaining_depth=0 the namedtuple child is stored separately, like any
+    # scalar, but when retrieved it must still be a Point, not a plain tuple.
+    assert raw.items[0] == digest(p)
+    assert type(ds.storage[digest(p)]) is Point
     loaded = ds.load(key)
     assert type(loaded[0]) is Point
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+def test_namedtuple_inlined_like_scalar():
+    """A namedtuple has depth 0: at remaining_depth=1 it inlines whole into its parent."""
+    ds = make_ds(remaining_depth=1)
+    p = Point(x=7, y=8)
+    key = ds.save([p, 1])
+    # nothing is referenced, so the parent is stored plain, Point and all
+    assert ds.storage[key] == [p, 1]
+    assert type(ds.storage[key][0]) is Point
+    assert set(ds.storage) == {key}
+    assert ds.load(key) == [p, 1]
+
+
+def test_namedtuple_counts_as_depth_zero_child():
+    """A list of namedtuples has depth 1, so remaining_depth=2 inlines it into its parent."""
+    ds = make_ds(remaining_depth=2)
+    inner = [Point(1, 2), Point(3, 4)]
+    key = ds.save([inner, 5])
+    assert ds.storage[key] == [inner, 5]
+    assert set(ds.storage) == {key}
+    assert ds.load(key) == [inner, 5]
+
+
+# Each example may create a fresh namedtuple class, which can blow the default
+# 200ms deadline on a cold CI runner and get flagged as flaky (as for
+# test_count_reuses_nonnegative below).
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], deadline=None)
 @given(namedtuples(st_base_values))
 def test_namedtuple_hypothesis_roundtrip(ds, nt):
     """Hypothesis-generated namedtuples round-trip with their type preserved."""
@@ -336,7 +368,7 @@ def test_namedtuple_hypothesis_roundtrip(ds, nt):
     assert type(loaded) is type(nt)
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], deadline=None)
 @given(namedtuples(st_base_values))
 def test_namedtuple_hypothesis_not_destructured(ds, nt):
     """Hypothesis-generated namedtuples are never stored as DigestedIterable."""
@@ -346,7 +378,7 @@ def test_namedtuple_hypothesis_not_destructured(ds, nt):
     assert type(raw) is type(nt)
 
 
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], deadline=None)
 @given(namedtuples(st_base_values))
 def test_namedtuple_save_is_deterministic(ds, nt):
     """Saving the same namedtuple twice yields the same key."""
@@ -453,6 +485,10 @@ def test_count_reuses_inlined_scalars_not_double_counted():
     assert list(hits.values()) == [0]
 
 
+# Each example builds, digests and stores a freshly generated nested value —
+# dataclass and namedtuple classes included — which can blow the default 200ms
+# deadline on a cold CI runner and get flagged as flaky.
+@settings(deadline=None)
 @given(st_nested_values)
 def test_count_reuses_nonnegative(value):
     """All reuse counts are non-negative for any stored value."""
@@ -658,3 +694,75 @@ def test_list_subclass_is_opaque(ds):
 # DirectoryBlob is now an opaque type owned by PathValueMixin (see
 # tests/unit/storage/test_paths.py for its end-to-end coverage).  DestructuringMixin
 # leaves it alone — no match arm catches it — so it has no presence here.
+# ---- Inlined wrappers ----
+#
+# A wrapper shallow enough to be inlined into its parent can still hold a
+# reference further down.  Wrappers then mark the whole path from the entry's
+# root to the reference, plain subtrees stay plain, and load and GC descend
+# into the inlined wrappers.  Reachable with explicit Digest elements today.
+
+
+def test_inlined_wrapper_is_mended():
+    ds = make_ds(remaining_depth=2)
+    ref = ds.save((7, (8, 9)))
+    key = ds.save([[1, ref]])
+    raw = ds.storage[key]
+    assert isinstance(raw, DigestedIterable)
+    assert isinstance(raw.items[0], DigestedIterable)
+    assert ds.load(key) == [[1, (7, (8, 9))]]
+    assert key == digest([[1, ref]])
+
+
+def test_wrappers_mark_only_the_path_to_a_reference():
+    ds = make_ds(remaining_depth=4)
+    ref = ds.save((7, (8, 9)))
+    value = [0, [1, [2, ref]], [3, 4]]
+    key = ds.save(value)
+    raw = ds.storage[key]
+    assert set(ds.storage) == {key, ref}
+    assert isinstance(raw.items[1], DigestedIterable)
+    assert isinstance(raw.items[1].items[1], DigestedIterable)
+    assert raw.items[2] == [3, 4] and type(raw.items[2]) is list
+    assert ds.load(key) == [0, [1, [2, (7, (8, 9))]], [3, 4]]
+
+
+def test_inlined_wrapper_in_dict_and_dataclass():
+    @dataclass
+    class Box:
+        inner: list
+
+    ds = make_ds(remaining_depth=3)
+    ref = ds.save((7, (8, 9)))
+    value = {"a": Box([1, ref]), "b": 2}
+    key = ds.save(value)
+    loaded = ds.load(key)
+    assert loaded == {"a": Box([1, (7, (8, 9))]), "b": 2}
+    assert ds.child_digests(key) == {ref}
+
+
+def test_inlined_tuple_wrapper_as_dict_key():
+    ds = make_ds(remaining_depth=2)
+    ref = ds.save((7, (8, 9)))
+    key = ds.save({(1, ref): 2})
+    assert ds.load(key) == {(1, (7, (8, 9))): 2}
+    assert ds.child_digests(key) == {ref}
+
+
+def test_references_in_inlined_wrappers_are_children():
+    ds = make_ds(remaining_depth=2)
+    ref = ds.save((7, (8, 9)))
+    key = ds.save([[1, ref]])
+    assert ds.child_digests(key) == {ref}
+    assert ds.count_reuses()[ref] == 1
+
+
+def test_gc_keeps_value_referenced_from_inlined_wrapper():
+    from fleche.caches import Cache
+    from fleche.call import Call
+    from fleche.storage.memory import CallMemory, ValueMemory
+
+    cache = Cache(values=ValueMemory({}, remaining_depth=2), calls=CallMemory({}))
+    ref = cache.values.save((7, (8, 9)))
+    cache.save(Call(name="f", arguments={"x": 1}, result=[[1, ref]]))
+    cache.gc()
+    assert cache.values.load(ref) == (7, (8, 9))

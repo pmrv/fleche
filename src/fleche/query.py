@@ -5,14 +5,31 @@ import logging
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator, Any, Literal, Callable, TYPE_CHECKING
 
-import pandas as pd
+from pyiron_snippets.import_alarm import ImportAlarm
 
 from . import call
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from .caches import BaseCache
 
 logger = logging.getLogger("fleche.query")
+
+
+def _require_pandas() -> None:
+    """Import pandas, or raise ImportError saying how to install it.
+
+    Only :meth:`QueryIterator.table` needs pandas, so it is imported on first
+    use rather than by ``import fleche``, a third of whose time it took.
+    """
+    with ImportAlarm(
+        "table() requires 'pandas' to be installed. "
+        "Install it with `pip install pandas` or `conda install pandas`.",
+        raise_exception=True,
+    ) as pandas_alarm:
+        import pandas  # noqa: F401
+    pandas_alarm.warn_if_failed()
 
 
 def _resolve_key(key: "str | Callable[[call.LazyCall], Any]") -> "Callable[[call.LazyCall], Any]":
@@ -75,7 +92,7 @@ class QueryIterator(Iterable[call.LazyCall]):
     def any(self) -> "call.LazyCall | None":
         """Return the first matching call, or None if there are no matching calls.
 
-        Use `.sorted(reverse=...)` to control which call is returned when ordering matters.
+        Use `.sorted(key, reverse=...)` to control which call is returned when ordering matters.
         """
         for c in self:
             return c
@@ -101,7 +118,7 @@ class QueryIterator(Iterable[call.LazyCall]):
 
     def sorted(
         self,
-        key: "str | Callable[[call.LazyCall], Any] | None" = None,
+        key: "str | Callable[[call.LazyCall], Any]",
         reverse: bool = False,
     ) -> "QueryIterator":
         """Return a new QueryIterator with calls sorted by key.
@@ -110,8 +127,8 @@ class QueryIterator(Iterable[call.LazyCall]):
             key: a callable taking a LazyCall, or a string argument name to sort by
             reverse: if True, sort in descending order
         """
-        key = _resolve_key(key) if key is not None else None
-        return QueryIterator(lambda: builtins.sorted(self, key=key, reverse=reverse), cache=self.cache)
+        k = _resolve_key(key)
+        return QueryIterator(lambda: builtins.sorted(self, key=k, reverse=reverse), cache=self.cache)
 
     def unique(self, key: "str | Callable[[call.LazyCall], Any]") -> "QueryIterator":
         """Return a new QueryIterator with duplicates removed, keeping the first per group (lazy).
@@ -148,20 +165,32 @@ class QueryIterator(Iterable[call.LazyCall]):
 
     def _timestop_extremum(self, *, reverse: bool) -> call.LazyCall:
         sentinel = float("-inf") if reverse else float("inf")
-        result = (builtins.max if reverse else builtins.min)(
-            self,
-            key=lambda c: c.metadata.get("runtime", {}).get("timestop", sentinel),
-            default=None,
-        )
+        key = lambda c: c.metadata.get("runtime", {}).get("timestop", sentinel)
+        result = (builtins.max if reverse else builtins.min)(self, key=key, default=None)
         if result is None:
             raise IndexError("QueryIterator is empty")
+        if key(result) == sentinel:
+            # The winning key is only the sentinel if every candidate hit it --
+            # a real timestop can tie a sentinel only in the pathological case
+            # of a call actually recording +-inf, which never happens in
+            # practice. So this means none of the matching calls carry
+            # Runtime metadata at all, and the "winner" is an arbitrary pick
+            # rather than a true extremum.
+            raise ValueError(
+                f"Cannot determine the {'latest' if reverse else 'oldest'} call: "
+                "none of the matching calls carry Runtime metadata (timestop). "
+                "Decorate with meta=['Runtime'] (the default) or filter to "
+                "calls that were."
+            )
         return result
 
     def latest(self) -> call.LazyCall:
         """Return the call with the most recent timestop (requires Runtime metadata).
 
         Raises:
-            IndexError: if there are no matching calls
+            IndexError: if there are no matching calls.
+            ValueError: if there are matching calls but none carry Runtime
+                metadata, so no order can be established.
         """
         return self._timestop_extremum(reverse=True)
 
@@ -169,7 +198,9 @@ class QueryIterator(Iterable[call.LazyCall]):
         """Return the call with the oldest timestop (requires Runtime metadata).
 
         Raises:
-            IndexError: if there are no matching calls
+            IndexError: if there are no matching calls.
+            ValueError: if there are matching calls but none carry Runtime
+                metadata, so no order can be established.
         """
         return self._timestop_extremum(reverse=False)
 
@@ -213,7 +244,7 @@ class QueryIterator(Iterable[call.LazyCall]):
         arguments: Iterable[str] | str | Literal[True] = (),
         results=False,
         shrink_keys: bool = True,
-    ) -> pd.DataFrame:
+    ) -> "pd.DataFrame":
         """Return a pandas DataFrame summarizing queried calls.
 
         Arguments and results are elided.
@@ -246,7 +277,12 @@ class QueryIterator(Iterable[call.LazyCall]):
 
         Returns:
             :class:`pandas.DataFrame`: table of all calls on cache
+
+        Raises:
+            ImportError: if pandas is not installed.
         """
+        _require_pandas()
+        import pandas
 
         if arguments is True:
             pass
@@ -289,11 +325,11 @@ class QueryIterator(Iterable[call.LazyCall]):
                     row[f"a_{a}"] = c.arguments.get(a, None)
             rows[str(key)] = row
 
-        df = pd.DataFrame.from_dict(rows, orient="index")
+        df = pandas.DataFrame.from_dict(rows, orient="index")
         local_tz = datetime.datetime.now(datetime.timezone.utc).astimezone().tzinfo
         for col in ("timestart", "timestop"):
             if col in df.columns:
-                df[col] = pd.to_datetime(df[col], unit="s", utc=True).dt.tz_convert(local_tz)
+                df[col] = pandas.to_datetime(df[col], unit="s", utc=True).dt.tz_convert(local_tz)
         return df
 
     def results(self) -> Iterator[Any]:

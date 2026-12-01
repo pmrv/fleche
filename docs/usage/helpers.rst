@@ -8,6 +8,15 @@ Helper Methods
 
 The following methods are added to the decorated function:
 
+Every helper below is also mirrored under a ``.fleche`` :class:`types.SimpleNamespace`
+attached to the wrapped function — ``expensive.fleche.query(1, 2)`` is
+equivalent to ``expensive.query(1, 2)``, and likewise for ``.call``,
+``.digest``, ``.load``, ``.contains``, ``.rerun``, and ``.bind``. This
+mirrored namespace exists to avoid a naming conflict between fleche's helper
+names and an attribute the wrapped function already carries under the same
+name (e.g. a function object that already has a ``.query`` attribute) — reach
+for ``expensive.fleche.*`` whenever the direct name is shadowed.
+
 ``.call(*args, **kwargs)``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -40,7 +49,19 @@ Returns ``True`` if the result for the given call is already present in the cach
 ``.query(*args, metadata={}, **kwargs)``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Returns a :class:`~fleche.query.QueryIterator` over matching cached calls from the active cache. Any argument passed as ``None`` acts as a wildcard, matching any stored value for that parameter. The ``metadata`` keyword argument accepts a dictionary of metadata tags to further filter results (e.g., ``metadata={"tags": {"project": "alpha"}}``). The iterator supports chainable methods such as ``.filter()``, ``.table()``, ``.count()``, ``.results()``, ``.evict()``, and more.
+Returns a :class:`~fleche.query.QueryIterator` over matching cached calls from the active cache. Any argument passed as ``None`` acts as a wildcard, matching any stored value for that parameter. The ``metadata`` keyword argument accepts a dictionary of metadata tags to further filter results (e.g., ``metadata={"tags": {"project": "alpha"}}``). The iterator supports chainable methods such as ``.filter()``, ``.sorted()``, and ``.take()``, plus terminal methods such as ``.table()``, ``.count()``, ``.results()``, and ``.evict()`` that consume it — see :doc:`query` for which is which.
+
+.. warning::
+
+   Unlike ``.call()``/``.digest()``, ``.query()`` does **not** null out
+   ``version``/``module`` when ``hash_version``/``hash_module`` is ``False`` —
+   it always filters on the function's real values. A function decorated with
+   either flag disabled therefore caches normally but returns **zero** query
+   matches, silently: the filter cannot match a record that deliberately
+   stores ``None``. Avoid combining ``hash_version=False`` or
+   ``hash_module=False`` with ``.query()`` until `issue #916
+   <https://github.com/pmrv/fleche/issues/916>`_ is fixed. ``hash_code`` is
+   unaffected.
 
 .. warning::
 
@@ -50,10 +71,15 @@ Returns a :class:`~fleche.query.QueryIterator` over matching cached calls from t
 
       # function signature: def fetch(user_id, metadata):
       fetch.query(123, "v1")           # positional — works
-      fetch.query(user_id=123, metadata="v1")  # shadowed — 'metadata' is
-                                               # interpreted as the filter dict
+      fetch.query(user_id=123, metadata="v1")  # shadowed — 'metadata' is passed
+                                               # as the filter value and raises
+                                               # AttributeError (a str has no
+                                               # .items()), since .query()'s
+                                               # metadata= expects a dict
 
-   ``fleche`` logs a ``WARNING`` when this situation is detected.
+   ``fleche`` logs a ``WARNING`` whenever the decorated function has a
+   parameter named ``metadata`` — on every call, positional or not. It is
+   informational, not an indicator that a particular call failed.
 
 See :doc:`query` for a detailed guide on querying cached calls.
 
@@ -65,7 +91,7 @@ Forces the function to re-execute, even if its result is already present in the 
 ``.bind(*args, **kwargs)``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Returns a :class:`~fleche.state.BoundWrapper` that captures the currently active cache and metadata at the moment of the call. The bound wrapper is a plain callable — it does not carry the ``fleche`` helper namespace.
+Returns a :class:`~fleche.state.BoundWrapper` that captures the active cache and metadata at the moment ``.bind()`` is invoked. The bound wrapper is a plain callable — it does not carry the ``fleche`` helper namespace.
 
 Optionally pre-applies ``*args`` and ``**kwargs`` via :func:`functools.partial`. This is useful when work needs to be submitted to a process pool where the cache context must travel with the callable.
 
@@ -139,24 +165,10 @@ Per-Function Static Caching
 
 To keep the cache-hit hot path fast, ``@fleche`` computes a
 :class:`~fleche.call.FunctionProfile` the first time it sees a given function
-and caches it for the lifetime of the process.  A profile captures all static
-per-function metadata in one frozen dataclass:
-
-- ``inspect.signature(func)`` — used for argument binding
-- the digest of ``func.__code__`` (included in cache keys only when ``hash_code=True``; the default is ``False``)
-- ``(qualname, module, version)`` extracted via
-  ``VersionInfo`` — ``module`` and ``version``
-  are included in cache keys by default (``hash_module=True``,
-  ``hash_version=True``); set either flag to ``False`` to exclude the
-  corresponding field from the key
-- the sets of :class:`~fleche.call.Ignored`- and
-  :class:`~fleche.call.Required`-annotated argument names
-
-All fields are stored in a single frozen :class:`~fleche.call.FunctionProfile`
-dataclass, backed by one ``_profile`` LRU cache (max 1000 entries) keyed on
-the callable's identity.  Subsequent calls re-use the cached profile instead
-of re-introspecting on every invocation.  The cache is process-scoped and has
-no effect on the persistent fleche backends.
+and re-uses it for the lifetime of the process instead of re-introspecting on
+every call. This cache is process-scoped and has no effect on the persistent
+fleche backends. See :doc:`/dev/function_profile` for the internals, including
+what ``hash_code=True`` folds into the key.
 
 .. warning::
 
@@ -193,14 +205,14 @@ Usage with Decorated Methods
 .. note::
 
    When ``@fleche`` is applied to a method, the helper methods (`.call`, `.digest`, `.query`,
-   `.load`, `.contains`, `.rerun`) do **not** automatically bind ``self``. Python's bound method
+   `.load`, `.contains`, `.rerun`, `.bind`) do **not** automatically bind ``self``. Python's bound method
    objects delegate custom attribute lookups to the underlying function, so
    ``obj.method.query`` and ``MyClass.method.query`` return the same helper function.
    However, this helper is a plain function — not a bound method — so ``obj`` is not
    pre-applied; you must pass the instance explicitly as the first positional argument.
 
    For ``fleche`` to cache calls that include ``self``, the class must be
-   *digestible* --- i.e. it must implement a ``__digest__`` method
+   *digestible* — i.e. it must implement a ``__digest__`` method
    (see :doc:`/dev/custom_digests`).
 
    .. code-block:: pycon

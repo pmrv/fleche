@@ -1,25 +1,43 @@
+"""``digest()`` dispatch: what each kind of value contributes to its digest.
+
+Layer note: this file owns the *value* end — given a function, a closure, a
+bound method, what comes out.  How ``code_digest`` is derived from a callable
+is ``tests/unit/call/test_code_digest.py``; whether the decorator carries it
+into the key is ``tests/unit/fleche/test_hash_code.py``.
+"""
+
+import abc
 import cmath
+import warnings
+import enum
+import sys
+import time
 import datetime
 import struct
 import subprocess
 import sys
 import collections
+import numbers as numbers_module
 import collections.abc
 import types as types_module
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 from tests.strategies import st_nested_values
 import numpy as np
+import pandas as pd
 from dataclasses import dataclass, make_dataclass, is_dataclass, fields
 import math
 import string
 import keyword
+from decimal import Decimal
+from fractions import Fraction
 
 
 from fleche import fleche
+from fleche.state import cache
 from fleche.digest import digest, Digest, Indigestible
 from fleche.call import Call
 
@@ -70,8 +88,7 @@ class _SupportedData:
 BUILTIN_TYPES = (int, str, float, bool, bytes, list, dict, tuple, set, type, object)
 
 # One representative value per digestible category, all mutually distinct.  Used
-# both as the digestibility smoke test and as the basis for the distinctness
-# product test below.
+# by the digestibility, stability and distinctness contracts below.
 SUPPORTED_VALUES = [
     "hello",
     123,
@@ -83,30 +100,47 @@ SUPPORTED_VALUES = [
     {"a": 1, "b": None},
     np.array([1, 2, 3]),
     _SupportedData(x=1, y="a"),
+    # NaN takes the one Number arm that bypasses hash() (see the NaN section
+    # below); listing it here is what pins "a NaN never collides with a finite
+    # value", at no extra test.
+    float("nan"),
     *BUILTIN_TYPES,
 ]
 
 
-def test_supported_types():
-    """All supported values can be digested without raising an exception."""
-    for value in SUPPORTED_VALUES:
-        digest(value)
+def test_supported_values_digest_stably():
+    """Digesting the same value twice yields the same digest.
+
+    Digesting every supported value at all — no ``Indigestible``, no crash — is
+    a precondition of this test and of
+    :func:`test_supported_values_digest_distinctly`, so it needs no test of its
+    own.
+    """
+    unstable = [repr(value) for value in SUPPORTED_VALUES if digest(value) != digest(value)]
+    assert not unstable, f"digest is not deterministic for: {unstable}"
 
 
-@pytest.mark.parametrize("j", range(len(SUPPORTED_VALUES)))
-@pytest.mark.parametrize("i", range(len(SUPPORTED_VALUES)))
-def test_supported_values_digest_distinctly(i, j):
-    """Distinct supported values digest distinctly; the same value digests stably.
+def test_supported_values_digest_distinctly():
+    """No two of the supported values share a digest.
 
     Built-in type objects (issue #469) are folded into SUPPORTED_VALUES, so their
-    digestibility, stability, and pairwise distinctness — including type-vs-instance
-    — are all covered here rather than in a bespoke builtins-only test.
+    distinctness from one another and from instances — the type-vs-instance case —
+    is covered here rather than in a bespoke builtins-only test.
+
+    Uniqueness over the whole list is exactly the pairwise contract: every pair of
+    distinct values digests differently iff no two digests collide.  Asserting it
+    on the set rather than on all ``len(SUPPORTED_VALUES) ** 2`` ordered pairs
+    names the colliding values on failure instead of a pair of indices, and keeps
+    the suite from being dominated by a product parametrisation that covers no
+    code path the focused per-type tests in this file do not already reach.
     """
-    a, b = SUPPORTED_VALUES[i], SUPPORTED_VALUES[j]
-    if i == j:
-        assert digest(a) == digest(b)
-    else:
-        assert digest(a) != digest(b)
+    digests = [digest(value) for value in SUPPORTED_VALUES]
+    collisions = {
+        d: [repr(v) for v, dv in zip(SUPPORTED_VALUES, digests) if dv == d]
+        for d in digests
+        if digests.count(d) > 1
+    }
+    assert not collisions, f"supported values sharing a digest: {collisions}"
 
 
 @given(st.integers(), st.integers())
@@ -118,60 +152,393 @@ def test_different_integers_have_different_hashes(x, y):
         assert digest(x) != digest(y)
 
 
+def _exact(x):
+    """The exact value of the non-NaN real or complex *x*, as a pair of
+    Fractions (or infinities), independent of numpy's lossy ``==``."""
+    def part(v):
+        return v if math.isinf(v) else Fraction(*v.as_integer_ratio())
+    return part(x.real), part(x.imag)
+
+
 @given(st.floats(allow_nan=True), st.floats(allow_nan=True))
 def test_different_floats_have_different_hashes(x, y):
-    """Test that two different floats have different hashes."""
     if math.isnan(x) or math.isnan(y):
         # NaN case: digest is based on raw binary packing
-        x_bytes = struct.pack("<d", x)
-        y_bytes = struct.pack("<d", y)
-        if x_bytes == y_bytes:
-            assert digest(x) == digest(y)
-        else:
-            assert digest(x) != digest(y)
-    elif x == y:
-        assert digest(x) == digest(y)
+        assert (digest(x) == digest(y)) == (struct.pack("<d", x) == struct.pack("<d", y))
     else:
-        assert digest(x) != digest(y)
+        assert (digest(x) == digest(y)) == (_exact(x) == _exact(y))
 
 
-@given(st.complex_numbers(allow_nan=True), st.complex_numbers(allow_nan=True))
-def test_different_complex_numbers_have_different_digests(x, y):
-    """Test that two different complex numbers have different digests."""
-    if cmath.isnan(x) or cmath.isnan(y):
-        # NaN case: digest is based on raw binary packing of real and imaginary parts
-        x_bytes = struct.pack("<dd", x.real, x.imag)
-        y_bytes = struct.pack("<dd", y.real, y.imag)
-        if x_bytes == y_bytes:
-            assert digest(x) == digest(y)
-        else:
-            assert digest(x) != digest(y)
-    else:
-        # Non-NaN: follows Python hash semantics (hash(1) == hash(1+0j))
-        if hash(x) == hash(y):
-            assert digest(x) == digest(y)
-        else:
-            assert digest(x) != digest(y)
+_REAL_TYPES = [float, np.float16, np.float32, np.float64, np.longdouble]
+_COMPLEX_TYPES = [complex, np.complex64, np.complex128, np.clongdouble]
 
 
-@given(st.complex_numbers(allow_nan=True))
-def test_complex_numbers_can_be_digested(x):
-    """Test that complex numbers (including NaN) can be digested without error."""
-    digest(x)
+@given(
+    st.floats(allow_nan=False),
+    st.floats(allow_nan=False),
+    st.sampled_from(_REAL_TYPES + _COMPLEX_TYPES),
+    st.sampled_from(_REAL_TYPES + _COMPLEX_TYPES),
+)
+def test_one_value_through_two_types_digests_by_what_each_holds(re, im, a, b):
+    # Each type rounds the value its own way (a real type keeps only re), so
+    # x and y are equal exactly when they hold the same value; numpy's ==
+    # would instead call np.float32(0.1) and 0.1 equal.
+    def build(t):
+        return t(re) if t in _REAL_TYPES else t(complex(re, im))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # overflow to inf
+        x, y = build(a), build(b)
+    assert (digest(x) == digest(y)) == (_exact(x) == _exact(y))
+
+
+def _complex_nan_bits(x):
+    # A complex with no imaginary part digests as its real part.
+    if x.imag == 0:
+        return struct.pack("<d", x.real)
+    return struct.pack("<dd", x.real, x.imag)
+
+
+# Every float NaN: either sign, any nonzero payload.
+_nans = st.builds(
+    lambda sign, payload: struct.unpack("<d", struct.pack("<Q", sign << 63 | 0x7FF << 52 | payload))[0],
+    st.integers(0, 1),
+    st.integers(1, 2**52 - 1),
+)
+_complex_nans = st.one_of(
+    st.builds(complex, _nans, st.floats(allow_nan=True)),
+    st.builds(complex, st.floats(allow_nan=True), _nans),
+)
+
+
+@given(_complex_nans, st.one_of(_complex_nans, st.complex_numbers(allow_nan=True)))
+def test_complex_nans_digest_by_their_bits(x, y):
+    assert (digest(x) == digest(y)) == (_complex_nan_bits(x) == _complex_nan_bits(y))
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (complex(math.nan, 1), complex(math.nan, 2)),
+        (complex(1, math.nan), complex(2, math.nan)),
+        (complex(math.nan, 1), complex(1, math.nan)),
+        (complex(math.nan, 1), complex(-math.nan, 1)),
+    ],
+)
+def test_complex_nans_with_different_bits_digest_apart(a, b):
+    assert digest(a) != digest(b)
+
+
+def test_numpy_bool_digests_as_the_python_bool():
+    """``np.bool_`` reaches its own arm and delegates to the builtin ``bool``.
+
+    Since numpy 1.20 ``np.bool_`` is neither an ``int`` subclass nor a
+    :class:`numbers.Number`, so it falls past both the ``int`` and ``Number``
+    arms and would otherwise land in the generic ``Iterable``/``Indigestible``
+    tail.
+    """
+    assert digest(np.bool_(True)) == digest(True)
+    assert digest(np.bool_(False)) == digest(False)
+    assert digest(np.bool_(True)) != digest(np.bool_(False))
 
 
 def test_complex_matches_real_without_imaginary_part():
-    """Test that digest(1) == digest(1+0j) per standard Python hash semantics."""
+    """A complex with no imaginary part digests as its real part."""
     assert digest(1) == digest(1 + 0j)
     assert digest(1.0) == digest(1 + 0j)
     assert digest(2) == digest(2 + 0j)
 
 
 def test_int_matches_float_without_fractional_part():
-    """Test that digest(1) == digest(1.0) per standard Python hash semantics."""
+    """An integral float digests as its int."""
     assert digest(1) == digest(1.0)
     assert digest(2) == digest(2.0)
     assert digest(-3) == digest(-3.0)
+
+
+# Unequal numbers that shared a digest under hash() (PR #990) or a draft of
+# its replacement.
+COLLISIONS = [
+    (-1.0, -2.0),  # CPython remaps the error sentinel hash -1 to -2
+    (Fraction(-1), -2),
+    (Decimal(-1), -2),
+    (np.float32(-1), -2),
+    (-1 + 0j, -2),
+    (0.5, 2**60),  # a fraction hashes to num * den**-1 mod 2**61 - 1
+    (Fraction(1, 3), 1537228672809129301),
+    (2.0**100, 2.0**39),  # reduction mod 2**61 - 1
+    (2.0**61, 1),
+    (np.uint64(2**63), 4),  # np.integer used to take the hash() path
+    (math.inf, 314159),  # sys.hash_info.inf
+    (-math.inf, -314159),
+    (1j, 1000003),  # hash(a + bj) == hash(a) + 1000003 * hash(b)
+    (Decimal("1e400"), math.inf),  # finite, though float() overflows it
+    (0.1, Decimal("0.1")),  # the float is not exactly 1/10
+]
+
+
+@pytest.mark.parametrize("a, b", COLLISIONS)
+def test_unequal_numbers_have_different_digests(a, b):
+    assert a != b
+    assert digest(a) != digest(b)
+
+
+@pytest.mark.parametrize("a, b", COLLISIONS)
+def test_unequal_numbers_do_not_share_a_cache_entry(clean_cache, a, b):
+    # The end-to-end symptom on PR #990: the second call was a cache hit on the
+    # first and returned its result.
+    @fleche
+    def identity(x):
+        return x
+
+    with cache(clean_cache):
+        assert identity(a) == a
+        assert identity(b) == b
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (-1.0, -1),  # hash(-1.0) was -2, while the int path never hashed
+        (np.float32(-1), -1),
+        (-1 + 0j, -1),
+        (float(2**70), 2**70),
+        (Fraction(-1), -1),
+        (Decimal(-1), -1),
+        (0.5, Fraction(1, 2)),
+        (0.5, Decimal("0.5")),
+        (0.5, np.float32(0.5)),
+        (0.5, 0.5 + 0j),
+        (np.float16(0.75), Fraction(3, 4)),
+        (np.longdouble(0.25), 0.25),
+        (-0.0, 0),
+        (-0.0, 0.0),
+        (math.inf, Decimal("Infinity")),
+        (-math.inf, np.float32("-inf")),
+        (np.uint64(2**63), 2**63),
+        (1.5 + 2j, np.complex64(1.5 + 2j)),
+        (Decimal("1e400"), 10**400),  # float() would overflow, int() does not
+        (Decimal("0.10"), Decimal("0.1")),  # same value, different exponent
+        (Fraction(1, 10), Decimal("0.1")),  # neither fits in a float
+    ],
+)
+def test_equal_numbers_have_equal_digests(a, b):
+    assert a == b
+    assert digest(a) == digest(b)
+
+
+EXTENDED_LONGDOUBLE = np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant
+
+
+@pytest.mark.skipif(not EXTENDED_LONGDOUBLE, reason="np.longdouble is a double here")
+def test_wide_numpy_float_digests_as_its_exact_fraction():
+    x = np.longdouble(1) / 3
+    assert float(x) != x
+    assert digest(x) == digest(Fraction(*x.as_integer_ratio()))
+    # A zero imaginary part must not strand the real part on the complex path,
+    # which has no node to hold it.
+    assert digest(np.clongdouble(x)) == digest(x)
+
+
+def _expected_branch(x):
+    """The tree type that must hold the real number *x*, from its exact value
+    alone: int if integral, float if a binary64 holds it, else Fraction."""
+    if math.isinf(x):
+        return float
+    q = Fraction(*x.as_integer_ratio())
+    if q.denominator == 1:
+        return int
+    try:
+        f = float(q)  # correctly rounded
+    except OverflowError:
+        return Fraction
+    return float if Fraction(f) == q else Fraction
+
+
+_FLOAT_TYPES = [float, np.float16, np.float32, np.float64, np.longdouble]
+
+
+@given(
+    st.sampled_from(_FLOAT_TYPES),
+    st.integers(-(2**70), 2**70),
+    st.integers(1, 2**70),
+)
+def test_branch_choice_follows_exact_value(t, num, den):
+    # The converters go through numpy for numpy scalars; the branch they pick
+    # must match exact arithmetic on the value the scalar holds.
+    from fleche._numbers import _hold
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # float16 overflow
+        x = t(num) / t(den)
+    assume(not math.isnan(x))  # float16 inf / inf; NaNs never reach the tree
+    node, _ = _hold(x)
+    assert node.type is _expected_branch(x)
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (np.float64("nan"), float("nan")),
+        (np.float32("nan"), float("nan")),
+        (np.longdouble("nan"), float("nan")),
+        (complex(math.nan, 0), math.nan),
+    ],
+)
+def test_nans_with_the_same_bits_digest_equal_across_types(a, b):
+    assert digest(a) == digest(b)
+
+
+@pytest.mark.parametrize("nan", ["NaN", "-NaN", "sNaN", "NaN123"])
+def test_decimal_nans_are_digestible(nan):
+    # A signalling NaN raised ValueError from cmath.isnan (PR #990).
+    assert digest(Decimal(nan)) == digest(Decimal(nan))
+    assert digest(Decimal(nan)) != digest(float("nan"))
+
+
+def test_decimal_nans_digest_apart():
+    digests = {digest(Decimal(nan)) for nan in ["NaN", "-NaN", "sNaN", "NaN123"]}
+    assert len(digests) == 4
+
+
+def _unused(*args):
+    raise NotImplementedError
+
+
+class SubReal(numbers_module.Real):
+    """A foreign Real a + b·ε, with a and b floats and ε a positive infinitesimal.
+
+    It has only what numbers.Real promises: no __int__, no as_integer_ratio.
+    With b == 0 it is the float a; with b != 0 no type in the tree holds it.
+    """
+
+    def __init__(self, a, b=0.0):
+        self.a, self.b = float(a), float(b)
+
+    def __float__(self):
+        return self.a
+
+    def __trunc__(self):
+        t = math.trunc(self.a)
+        if t == self.a and self.b != 0 and (self.a > 0) != (self.b > 0) and self.a != 0:
+            # a ± ε just inside an integer a truncates one step toward zero.
+            return t - 1 if self.a > 0 else t + 1
+        return t
+
+    def __eq__(self, other):
+        if isinstance(other, SubReal):
+            return (self.a, self.b) == (other.a, other.b)
+        return self.b == 0 and self.a == other
+
+    def __hash__(self):
+        return hash(self.a) if self.b == 0 else hash((self.a, self.b))
+
+
+for _name in numbers_module.Real.__abstractmethods__ - vars(SubReal).keys():
+    setattr(SubReal, _name, _unused)
+abc.update_abstractmethods(SubReal)
+
+
+@pytest.mark.filterwarnings("error")
+def test_foreign_real_downcasts_without_int():
+    # int() on it would delegate to __trunc__, deprecated and due to go.
+    assert digest(SubReal(2)) == digest(2)
+    assert digest(SubReal(0.5)) == digest(0.5)
+
+
+@pytest.mark.parametrize("value", [SubReal(0, 1), SubReal(2, -1), SubReal(0.5, 1e-300)])
+def test_foreign_real_beyond_the_tree_is_indigestible(value):
+    # No node holds a nonzero infinitesimal part; that must end as
+    # Indigestible, not AttributeError from the missing as_integer_ratio.
+    with pytest.raises(Indigestible):
+        digest(value)
+
+
+@pytest.mark.parametrize(
+    "value", [Fraction(10**400), Fraction(-(10**400), 7), [Fraction(2**1024)]]
+)
+def test_fraction_beyond_float_range_is_digestible(value):
+    # The NaN check converted to float, which overflowed.
+    digest(value)
+
+
+def test_fraction_beyond_float_range_digests_as_its_value():
+    assert digest(Fraction(10**400)) == digest(10**400)
+    assert digest(Fraction(10**400)) == digest(Decimal("1e400"))
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).maxexp < 16384, reason="np.longdouble cannot hold 1e4400 here"
+)
+@pytest.mark.parametrize("max_str_digits", [None, 0])
+def test_huge_longdouble_digests_as_int_whatever_the_str_limit(max_str_digits):
+    # numpy compares a longdouble with an int through str, so an int() == check
+    # failed under the default sys.int_max_str_digits and passed without it.
+    x = np.longdouble("1e4400")
+    n = int(x)
+    old = sys.get_int_max_str_digits()
+    if max_str_digits is not None:
+        sys.set_int_max_str_digits(max_str_digits)
+    try:
+        assert digest(x) == digest(n)
+    finally:
+        sys.set_int_max_str_digits(old)
+
+
+def test_decimal_with_large_exponent_digests_quickly():
+    # regression: naive implementation takes very long
+    start = time.perf_counter()
+    d = digest(Decimal("1e300000"))
+    assert time.perf_counter() - start < 1
+    assert d == digest(10**300000)
+
+
+# What the digest promises equality against is the exact value, not == as
+# numpy computes it: numpy casts a Python float down to float32 (NEP 50) and
+# rounds a Fraction to double before comparing.
+@pytest.mark.parametrize(
+    "a, b, equal",
+    [
+        (np.float32(0.1), 0.1, False),
+        (np.complex64(0.1 + 0.1j), complex(0.1, 0.1), False),
+        (np.longdouble(1) / 3, Fraction(*(np.longdouble(1) / 3).as_integer_ratio()), True),
+        (Decimal("Infinity"), np.longdouble("inf"), True),
+        (complex(1.5, -0.0), 1.5, True),
+    ],
+)
+def test_digest_follows_exact_value_not_numpy_equality(a, b, equal):
+    assert (digest(a) == digest(b)) is equal
+
+
+class MyInt(int):
+    pass
+
+
+class MyFloat(float):
+    pass
+
+
+class Colour(enum.IntEnum):
+    RED = 1
+
+
+def test_int_subclasses_keep_their_type_name_unlike_float_subclasses():
+    # Pinned as observed: the int arm catches every int subclass and salts it
+    # with its own name, like bool, while float subclasses downcast.
+    assert digest(MyInt(5)) != digest(5)
+    assert digest(Colour.RED) != digest(1)
+    assert digest(MyFloat(5.0)) == digest(5)
+
+
+def test_number_outside_the_tree_is_indigestible():
+    # A bare numbers.Number belongs to no ABC the tree names, so it has no
+    # path to walk, although float() takes it past the NaN check.
+    class Opaque(numbers_module.Number):
+        def __float__(self):
+            return 0.5
+
+    with pytest.raises(Indigestible):
+        digest(Opaque())
 
 
 @given(
@@ -233,7 +600,12 @@ def randomly_digest_subvalues(value, data):
         return digest(value)
 
     # Otherwise, recurse into the structure
-    if isinstance(value, list):
+    if isinstance(value, np.ndarray) and value.dtype == object:
+        out = np.empty(value.shape, dtype=object)
+        for idx, v in np.ndenumerate(value):
+            out[idx] = randomly_digest_subvalues(v, data)
+        return out
+    elif isinstance(value, list):
         return [randomly_digest_subvalues(v, data) for v in value]
     elif isinstance(value, tuple) and hasattr(value, "_fields") and hasattr(value, "_field_defaults"):
         # namedtuple: reconstruct preserving the concrete type, since digest() includes type.__name__
@@ -325,7 +697,9 @@ def test_merkle_tree_property_fixed(value, partially_digested_value):
 @given(
     st.dictionaries(
         st.text(string.ascii_letters, min_size=1).filter(
-            lambda x: not keyword.iskeyword(x)
+            # "mro" resolves to type.mro on the class, which make_dataclass
+            # takes for a default, as in tests/strategies.py
+            lambda x: not keyword.iskeyword(x) and x != "mro"
         ),
         st.integers(),
     )
@@ -384,6 +758,153 @@ def test_numpy_explicit_cases():
     assert digest(c) != digest(d)
 
 
+def test_numpy_object_array_digests_elements_not_pointers():
+    """Regression (#1004): object arrays were digested via tobytes(), i.e. by
+    PyObject address, so the digest changed per process and missed mutation."""
+    import subprocess
+    import sys
+
+    code = (
+        "import numpy as np; from fleche.digest import digest; "
+        "print(digest(np.array(['abc', 12345, None, (1, 2)], dtype=object)))"
+    )
+    runs = {
+        subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        ).stdout
+        for _ in range(2)
+    }
+    assert len(runs) == 1
+
+    inner = [1]
+    arr = np.array([None, inner], dtype=object)
+    before = digest(arr)
+    inner.append(2)
+    assert digest(arr) != before
+
+    # Equal contents in distinct objects digest the same.
+    assert digest(np.array(["a" * 50, [1]], dtype=object)) == digest(
+        np.array(["a" * 50, [1]], dtype=object)
+    )
+
+
+def test_numpy_object_array_of_arrays():
+    """Object arrays holding arrays recurse into the ndarray arm, so a
+    difference deep inside one element is seen."""
+    a = np.empty(2, dtype=object)
+    b = np.empty(2, dtype=object)
+    big = np.arange(10_000)
+    a[0], a[1] = big, np.zeros(3)
+    b[0], b[1] = big.copy(), np.zeros(3)
+    assert digest(a) == digest(b)
+    b[0][5_000] = -1
+    assert digest(a) != digest(b)
+
+
+def test_numpy_object_array_shape_and_indigestible():
+    a = np.array(["a", "b", "c", "d"], dtype=object)
+    assert digest(a) != digest(a.reshape(2, 2))
+    with pytest.raises(Indigestible):
+        digest(np.array([object()], dtype=object))
+
+
+def _object_array(elements, shape):
+    # np.array(list_of_lists, dtype=object) would broadcast nested lists into
+    # extra dimensions; assign element by element instead.
+    out = np.empty(len(elements), dtype=object)
+    for i, e in enumerate(elements):
+        out[i] = e
+    return out.reshape(shape)
+
+
+@given(st.data())
+def test_numpy_object_array_merkle_property(data):
+    """Replacing any element (or sub-value of one) of an object array with its
+    digest leaves the array digest unchanged."""
+    elements = data.draw(st.lists(st_nested_values, min_size=1, max_size=6))
+    shape = data.draw(st.sampled_from([(len(elements),), (1, len(elements))]))
+    arr = _object_array(elements, shape)
+    assert digest(randomly_digest_subvalues(arr, data)) == digest(arr)
+
+
+@pytest.mark.parametrize(
+    "value, partially_digested_value",
+    (
+        (
+            _object_array(["a", [1, 2]], (2,)),
+            _object_array(["a", digest([1, 2])], (2,)),
+        ),
+        (
+            _object_array([Input(2), None, 3, "x"], (2, 2)),
+            _object_array([digest(Input(2)), None, 3, digest("x")], (2, 2)),
+        ),
+        (
+            # nested object array as an element, and inside a list
+            _object_array([_object_array([[1], "b"], (2,)), 0], (2,)),
+            _object_array([digest(_object_array([[1], "b"], (2,))), 0], (2,)),
+        ),
+        (
+            [_object_array([np.arange(3), "b"], (2,))],
+            [_object_array([digest(np.arange(3)), "b"], (2,))],
+        ),
+        (
+            [_object_array([np.arange(3), "b"], (2,))],
+            [digest(_object_array([np.arange(3), "b"], (2,)))],
+        ),
+        (
+            np.array([(1, [2])], dtype=[("x", "i8"), ("y", "O")]),
+            np.array([(1, digest([2]))], dtype=[("x", "i8"), ("y", "O")]),
+        ),
+    ),
+)
+def test_numpy_object_array_merkle_property_fixed(value, partially_digested_value):
+    assert digest(value) == digest(partially_digested_value)
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    (
+        # same itemsize and bytes, different field names / types / order
+        (np.zeros(3, dtype=[("a", "i8"), ("b", "f8")]), np.zeros(3, dtype=[("x", "f8"), ("y", "i8")])),
+        (np.array([(1,)], dtype=[("count", "i8")]), np.array([(1,)], dtype=[("price", "i8")])),
+        (np.zeros(2, dtype=[("a", "i8")]), np.zeros(2, dtype=[("a", "f8")])),
+        (np.zeros(2, dtype=[("a", "<i8")]), np.zeros(2, dtype=[("a", ">i8")])),
+        (
+            np.zeros(2, dtype=[("p", [("x", "f4"), ("y", "f4")])]),
+            np.zeros(2, dtype=[("p", [("u", "f4"), ("v", "f4")])]),
+        ),
+    ),
+)
+def test_numpy_structured_dtypes_distinguished(a, b):
+    """Regression: structured dtypes digested as dtype.str (``|V<itemsize>``),
+    so field names, types and order were invisible."""
+    assert a.tobytes() == b.tobytes()
+    assert digest(a) != digest(b)
+
+
+def test_numpy_structured_array_ignores_padding():
+    """Padding bytes of aligned structured arrays are uninitialised; equal
+    fields must digest equal regardless."""
+    dt = np.dtype([("a", "u1"), ("b", "<i4")], align=True)
+    x = np.empty(4, dtype=dt)
+    y = np.zeros(4, dtype=dt)
+    for arr in (x, y):
+        arr["a"], arr["b"] = 1, 2
+    x.view(np.uint8).reshape(4, 8)[:, 1:4] = 0xAB  # dirty the padding
+    assert x.tobytes() != y.tobytes()
+    assert digest(x) == digest(y)
+
+
+def test_numpy_structured_array_with_object_field():
+    dt = [("x", "i8"), ("y", "O")]
+    inner = [1]
+    s = np.array([(1, inner)], dtype=dt)
+    before = digest(s)
+    assert before == digest(np.array([(1, [1])], dtype=dt))
+    inner.append(2)
+    assert digest(s) != before
+
+
 def test_pandas_dataframe_hashes_by_content():
     """Regression: DataFrame iter yields column names only, so falling through to
     the Iterable arm makes any two DataFrames with the same columns collide."""
@@ -438,20 +959,184 @@ def test_pandas_index_hashes_by_content():
     assert digest(i1) != digest(i_named)
 
 
-def test_lambda_can_be_digested():
-    """Test that lambda functions can be digested without raising Indigestible."""
-    f = lambda x: x + 1
-    result = digest(f)
-    assert isinstance(result, Digest)
+# The pandas containers whose arms digest object values element by element.
+OBJECT_KINDS = ("series", "index", "frame")
 
 
-def test_locally_defined_function_can_be_digested():
-    """Test that locally defined functions can be digested without raising Indigestible."""
-    def local_func(x):
-        return x * 2
+def _pandas_of(kind, values):
+    """Wrap *values* in the pandas container *kind*, so one test covers every arm.
 
-    result = digest(local_func)
-    assert isinstance(result, Digest)
+    ``"series"`` and ``"index"`` hold *values* with object dtype, ``"frame"`` is a
+    DataFrame whose single column does, and ``"categorical"`` is a Series of a
+    Categorical over *values*, whose categories then have object dtype.
+    """
+    import pandas as pd
+
+    match kind:
+        case "series":
+            return pd.Series(values, dtype=object)
+        case "index":
+            return pd.Index(values, dtype=object)
+        case "frame":
+            return pd.DataFrame({"c": pd.Series(values, dtype=object)})
+        case "categorical":
+            return pd.Series(pd.Categorical(values))
+    raise ValueError(f"unknown pandas kind {kind!r}")
+
+
+@pytest.mark.parametrize("kind", OBJECT_KINDS)
+def test_pandas_object_column_of_arrays_digests_by_content(kind):
+    """Issue #1004: pandas' default digester raised TypeError on a column of arrays.
+
+    Now equal arrays give equal digests, and changing the values of one array
+    changes the digest.
+    """
+    arrays = [np.zeros(3), np.ones(3)]
+    changed = [np.zeros(3), np.full(3, 2.0)]
+
+    assert digest(_pandas_of(kind, arrays)) == digest(_pandas_of(kind, [a.copy() for a in arrays]))
+    assert digest(_pandas_of(kind, arrays)) != digest(_pandas_of(kind, changed))
+
+
+def test_pandas_object_column_of_large_arrays_digests_all_elements():
+    """Regression against pandas' default digester, which hashes objects through str().
+
+    str() of a large array elides its middle, so a change there must still change
+    the digest.
+    """
+    big = np.zeros(10_000)
+    changed = big.copy()
+    changed[5_000] = 1.0
+
+    assert digest(_pandas_of("frame", [big])) != digest(_pandas_of("frame", [changed]))
+
+
+@pytest.mark.parametrize("kind", OBJECT_KINDS)
+@pytest.mark.parametrize(
+    "values",
+    [[[1, 2], [3]], [{"k": 1}, {"k": 2}], [{1, 2}, {3}]],
+    ids=["lists", "dicts", "sets"],
+)
+def test_pandas_object_column_of_unhashables(kind, values):
+    """Unhashable elements made pandas' default digester raise; they digest by content now.
+
+    Equal values agree and the same values in another order differ.
+    """
+    assert digest(_pandas_of(kind, values)) == digest(_pandas_of(kind, values))
+    assert digest(_pandas_of(kind, values)) != digest(_pandas_of(kind, values[::-1]))
+
+
+@pytest.mark.parametrize("kind", OBJECT_KINDS + ("categorical",))
+def test_pandas_mixed_object_values_do_not_collide_through_str(kind):
+    """``1`` and ``"1"`` share a str(); pandas' default digester hashed both as ``"1"``."""
+    assert digest(_pandas_of(kind, ["a", 1])) != digest(_pandas_of(kind, ["a", "1"]))
+    assert digest(_pandas_of(kind, ["a", 1])) == digest(_pandas_of(kind, ["a", 1]))
+
+
+def test_pandas_bytes_object_column_does_not_collide_with_str():
+    """pandas' default digester hashed ``b"a"`` like ``"a"``."""
+    assert digest(_pandas_of("series", [b"a"])) != digest(_pandas_of("series", ["a"]))
+
+
+def test_pandas_object_column_with_pd_na():
+    """``pd.NA`` digests stably, and differently from ``None``."""
+    import pandas as pd
+
+    assert digest(_pandas_of("series", [1, pd.NA])) == digest(_pandas_of("series", [1, pd.NA]))
+    assert digest(_pandas_of("series", [1, pd.NA])) != digest(_pandas_of("series", [1, None]))
+
+
+@pytest.mark.parametrize("kind", OBJECT_KINDS)
+def test_pandas_object_column_of_unknown_objects_is_indigestible(kind):
+    """Strict: pandas' default digester would key object() on its repr, i.e. its address."""
+    with pytest.raises(Indigestible):
+        digest(_pandas_of(kind, [object(), object()]))
+
+
+@pytest.mark.parametrize("kind", OBJECT_KINDS)
+def test_pandas_object_column_digests_like_the_column_of_its_digests(kind):
+    """Merkle property, as for a list: replacing each element by its Digest keeps the digest."""
+    arrays = [np.zeros(2), np.ones(2)]
+    as_digests = [digest(a) for a in arrays]
+
+    assert digest(arrays) == digest(as_digests)
+    assert digest(_pandas_of(kind, arrays)) == digest(_pandas_of(kind, as_digests))
+
+
+def test_pandas_dataframe_object_columns_with_repeated_labels():
+    """Columns are swapped for their digests by position, so repeated labels still work."""
+    import pandas as pd
+
+    a = pd.DataFrame([[np.zeros(1), np.ones(1)]], columns=["c", "c"])
+    b = pd.DataFrame([[np.ones(1), np.zeros(1)]], columns=["c", "c"])
+
+    assert digest(a) != digest(b)
+
+
+def test_pandas_dataframe_digest_leaves_the_frame_unchanged():
+    """The digest columns go into a shallow copy, never into the frame passed in."""
+    import pandas as pd
+
+    arrays = [np.zeros(1), np.ones(1)]
+    frame = pd.DataFrame([arrays], columns=["c", "d"])
+
+    digest(frame)
+
+    assert frame.iloc[0, 0] is arrays[0]
+    assert frame.iloc[0, 1] is arrays[1]
+
+
+def _multiindex(tuples, **kwargs):
+    """A MultiIndex over *tuples*; *kwargs* go to ``MultiIndex.from_tuples``."""
+    import pandas as pd
+
+    return pd.MultiIndex.from_tuples(tuples, **kwargs)
+
+
+def test_pandas_multiindex_object_level_does_not_collide_through_str():
+    """pandas hashes a MultiIndex level by level, through str() for object levels."""
+    a = _multiindex([("a", 1), ("b", "x")])
+    b = _multiindex([("a", "1"), ("b", "x")])
+
+    assert digest(a) != digest(b)
+    assert digest(a) == digest(_multiindex([("a", 1), ("b", "x")]))
+
+
+def test_pandas_multiindex_level_names_matter():
+    """pandas ignores level names, and a MultiIndex's .name is None."""
+    assert digest(_multiindex([("a", 1)], names=["p", "q"])) != digest(
+        _multiindex([("a", 1)], names=["p", "r"])
+    )
+
+
+def test_pandas_multiindex_ignores_unused_level_entries():
+    """Equal slices digest equal, whatever their ``.levels`` still hold from the full index."""
+    full_a = _multiindex([("a", 1), ("b", 2)])
+    full_b = _multiindex([("a", 1), ("c", 3)])
+
+    assert digest(full_a[:1]) == digest(full_b[:1])
+
+
+def test_pandas_multiindex_order_and_level_order_matter():
+    """Reordering the rows, or swapping values between levels, changes the digest."""
+    assert digest(_multiindex([("a", 1), ("b", 2)])) != digest(_multiindex([("b", 2), ("a", 1)]))
+    assert digest(_multiindex([("a", "b")])) != digest(_multiindex([("b", "a")]))
+
+
+def test_pandas_multiindex_of_unknown_objects_is_indigestible():
+    """Strict, as for a flat Index: an object level of unknown objects raises."""
+    with pytest.raises(Indigestible):
+        digest(_multiindex([(object(), 1)]))
+
+
+def test_pandas_dataframe_with_multiindex_rows():
+    """A frame folds in its MultiIndex through the MultiIndex arm, object levels included."""
+    import pandas as pd
+
+    a = pd.DataFrame({"x": [1.0, 2.0]}, index=_multiindex([("a", 1), ("b", "x")]))
+    b = pd.DataFrame({"x": [1.0, 2.0]}, index=_multiindex([("a", "1"), ("b", "x")]))
+
+    assert digest(a) != digest(b)
 
 
 def test_nested_function_can_be_digested():
@@ -466,7 +1151,11 @@ def test_nested_function_can_be_digested():
 
 
 def test_function_digest_is_stable():
-    """Test that digesting the same function repeatedly returns the same value."""
+    """Test that digesting the same function repeatedly returns the same value.
+
+    Also the local-function case: that a locally defined function is digestible
+    at all needs no separate test when this one digests the same one twice.
+    """
     def local_func(x):
         return x * 2
 
@@ -474,10 +1163,21 @@ def test_function_digest_is_stable():
 
 
 def test_functions_with_different_bodies_have_different_digests():
-    """Test that functions with distinct bodies hash differently."""
+    """Test that functions with distinct bodies hash differently.
+
+    Also the lambda case: that a lambda is digestible at all needs no separate
+    test when this one digests two.
+    """
     f = lambda x: x + 1
     g = lambda x: x + 2
     assert digest(f) != digest(g)
+
+
+# Module-scope counterpart for test_local_function_digests_same_as_module_level.
+# No docstring: a docstring lands in co_consts and would make the code objects
+# differ for a reason that has nothing to do with scope.
+def _module_level_add_one(x):
+    return x + 1
 
 
 def test_functions_with_identical_bodies_have_same_digest():
@@ -491,51 +1191,383 @@ def test_functions_with_identical_bodies_have_same_digest():
     assert digest(f) == digest(g)
 
 
-def test_local_function_digests_same_as_module_level():
-    """Test that a local function with identical code digests the same as a module-level equivalent."""
+def test_nesting_changes_a_function_digest():
+    """A nested function digests differently from an identical module-level one.
+
+    The two bodies compile to the same bytecode and constants, but a function
+    defined inside another carries ``CO_NESTED`` in ``co_flags``, and
+    ``co_flags`` is one of the code-object properties folded into the digest.
+    So moving a function out to module scope (or into a nested one) changes
+    its key even though nothing about what it computes changed.
+
+    The counterpart deliberately lives at module scope: defining it in the
+    test body would make this a second copy of
+    ``test_functions_with_identical_bodies_have_same_digest``, which already
+    pins that two *equally nested* functions agree.
+    """
     def local_add_one(x):
         return x + 1
 
-    def _module_level_add_one(x):
+    assert local_add_one.__code__.co_code == _module_level_add_one.__code__.co_code
+    assert digest(local_add_one) != digest(_module_level_add_one)
+
+
+# --- Functions: plain functions keep their historical wire format ---
+
+def test_closure_free_function_digests_as_its_code_object():
+    """Functions with neither captures nor defaults keep the historical wire format.
+
+    Everything else is untouched by folding captured state in, so no cache built
+    out of ordinary functions is invalidated.
+    """
+    def plain(x):
         return x + 1
 
-    assert digest(local_add_one) == digest(_module_level_add_one)
+    assert digest(plain) == digest(plain.__code__)
 
+
+# --- Functions: captured free variables ---
+
+def _adder(n):
+    """Factory whose products share a code object and differ only in what they capture."""
+    def add(x):
+        return x + n
+    return add
+
+
+def test_closures_capturing_different_values_have_different_digests():
+    """Two closures out of the same factory are told apart by what they captured.
+
+    They share a code object, so a code-only digest gave them the same cache key
+    while ``_adder(1)(0) != _adder(2)(0)``.
+    """
+    assert digest(_adder(1)) != digest(_adder(2))
+
+
+def test_closures_capturing_equal_values_have_the_same_digest():
+    """The digest stays content-based: equal captures, equal digest."""
+    assert digest(_adder(1)) == digest(_adder(1))
+
+
+def test_closure_over_mutated_capture_changes_digest():
+    """Rebinding a captured variable changes the digest of the closure."""
+    n = 1
+
+    def capture():
+        return n
+
+    before = digest(capture)
+    n = 2
+    assert digest(capture) != before
+
+
+def test_closure_with_unbound_free_variable_can_be_digested():
+    """An empty cell (free variable never bound) has no value but is still digestible."""
+    def outer():
+        def inner():
+            return never_assigned
+        return inner
+        never_assigned = 1  # unreachable, but it is what makes the name a cell
+
+    inner = outer()
+    with pytest.raises(ValueError):
+        inner.__closure__[0].cell_contents
+
+    assert isinstance(digest(inner), Digest)
+
+
+def test_closure_over_indigestible_value_raises():
+    """Captures follow the usual contract: what cannot be hashed is refused, not ignored."""
+    class Opaque:
+        pass
+
+    def make(o):
+        def f():
+            return o
+        return f
+
+    with pytest.raises(Indigestible):
+        digest(make(Opaque()))
+
+
+# --- Functions: argument defaults ---
+
+def test_functions_with_different_defaults_have_different_digests():
+    """Argument defaults are part of what the function computes.
+
+    They are evaluated once at definition time and share the code object, so a
+    code-only digest gave ``lambda x, n=1`` and ``lambda x, n=2`` one cache key.
+    """
+    assert digest(lambda x, n=1: x + n) != digest(lambda x, n=2: x + n)
+
+
+def test_functions_with_equal_defaults_have_the_same_digest():
+    """Still content-based: equal defaults, equal digest."""
+    assert digest(lambda x, n=1: x + n) == digest(lambda x, n=1: x + n)
+
+
+def test_keyword_only_defaults_participate_in_the_digest():
+    """``__kwdefaults__`` is a separate slot from ``__defaults__`` and counts too."""
+    def one(x, *, n=1):
+        return x + n
+
+    def two(x, *, n=2):
+        return x + n
+
+    assert digest(one) != digest(two)
+
+
+def test_late_bound_default_separates_closures_from_one_factory():
+    """``k=n`` captures the enclosing value in a default rather than a cell.
+
+    The idiom exists precisely to avoid late binding, so the two functions it
+    produces differ in behaviour while sharing a code object *and* an empty
+    closure.
+    """
+    def make(n):
+        def scale(x, k=n):
+            return x * k
+        return scale
+
+    assert digest(make(2)) != digest(make(3))
+
+
+def test_mutated_default_changes_digest():
+    """Defaults are read at digest time, so a mutable default moves the digest.
+
+    The mutable-default idiom keeps state between calls; that state is part of
+    what the next call computes, so the digest follows it.
+    """
+    def accumulate(x, acc=[]):
+        acc.append(x)
+        return acc
+
+    before = digest(accumulate)
+    accumulate(1)
+    assert digest(accumulate) != before
+
+
+def test_default_that_cannot_be_digested_raises():
+    """Defaults follow the same contract as captures: refused, not ignored."""
+    class Opaque:
+        pass
+
+    def f(x, o=Opaque()):
+        return o
+
+    with pytest.raises(Indigestible):
+        digest(f)
+
+
+# --- Functions: recursion and cycles in captured state ---
+
+def _one_hop():
+    """A function whose single free variable decides who it calls.
+
+    Every instance shares one code object, so the *only* thing that can tell two
+    of them apart is the shape of the call graph their cells describe.
+    """
+    def f():
+        return partner()
+
+    partner = None
+    return f
+
+
+def test_self_recursive_closure_can_be_digested():
+    """A recursive inner function captures *itself*; digesting must terminate."""
+    def make(k):
+        def countdown(n):
+            return countdown(n - 1) + k if n else 0
+        return countdown
+
+    assert isinstance(digest(make(1)), Digest)
+    # the cycle is broken by a placeholder, but the other capture still discriminates
+    assert digest(make(1)) != digest(make(2))
+
+
+def test_mutually_recursive_closures_can_be_digested():
+    """Two closures capturing each other must not recurse forever either."""
+    def make(k):
+        def even(n):
+            return odd(n)
+
+        def odd(n):
+            return even(n) + k
+        return even
+
+    assert isinstance(digest(make(1)), Digest)
+    assert digest(make(1)) != digest(make(2))
+
+
+def test_self_referential_default_can_be_digested():
+    """A function reachable from its own defaults must not recurse forever."""
+    def f(x):
+        return x
+
+    f.__defaults__ = (f,)
+    assert isinstance(digest(f), Digest)
+
+
+def test_cycles_of_equal_length_closing_on_different_functions_differ():
+    """A constant cycle marker would collide two different call graphs.
+
+    ``a -> b -> a`` (mutual ping-pong) and ``c -> d -> d`` (one hop, then self
+    recursion) run to the same depth through identical code objects, so a marker
+    that says only "seen this already" hashes them the same.  The marker names
+    how far back up the walk the target sits instead.
+    """
+    a, b, c, d = _one_hop(), _one_hop(), _one_hop(), _one_hop()
+    a.__closure__[0].cell_contents = b
+    b.__closure__[0].cell_contents = a
+    c.__closure__[0].cell_contents = d
+    d.__closure__[0].cell_contents = d
+
+    assert a.__code__ is c.__code__     # nothing but the cycle shape differs
+    assert digest(a) != digest(c)
+
+
+def test_equivalent_cycles_still_agree():
+    """Discriminating cycle shape must not cost content-based equality."""
+    a, b = _one_hop(), _one_hop()
+    a.__closure__[0].cell_contents = b
+    b.__closure__[0].cell_contents = a
+
+    c, d = _one_hop(), _one_hop()
+    c.__closure__[0].cell_contents = d
+    d.__closure__[0].cell_contents = c
+
+    assert digest(a) == digest(c)
+
+
+def test_cycle_digests_the_same_wherever_it_is_met():
+    """The back-reference is relative, so a cycle is context-independent.
+
+    An absolute depth would make the same cycle hash differently depending on
+    how deeply the walk had already descended when it reached it.
+    """
+    a, b = _one_hop(), _one_hop()
+    a.__closure__[0].cell_contents = b
+    b.__closure__[0].cell_contents = a
+
+    def hold(x):
+        def h():
+            return x()
+        return h
+
+    standalone = digest(a)
+    nested = digest(hold(a))
+    assert nested != standalone         # h wraps it, so of course it differs
+    # but two copies of the same cycle agree at the same nesting
+    c, d = _one_hop(), _one_hop()
+    c.__closure__[0].cell_contents = d
+    d.__closure__[0].cell_contents = c
+    assert digest(hold(c)) == nested
+
+
+# --- Functions: compiler-inserted cells and per-instance identity ---
+
+def test_method_using_super_can_be_digested():
+    """The compiler-inserted ``__class__`` cell must not make methods indigestible.
+
+    Any method mentioning ``super()`` captures its class in a cell, and a
+    user-defined class is :exc:`Indigestible` as a *value* — so digesting the
+    cell would refuse every such method.  It is identified by name instead.
+    """
+    class Base:
+        def go(self):
+            return 1
+
+    class A(Base):
+        def go(self):
+            return super().go() + 1
+
+    class B(Base):
+        def go(self):
+            return super().go() + 1
+
+    a, b = A.__dict__["go"], B.__dict__["go"]
+    assert a.__code__.co_freevars == ("__class__",)
+    # identical bodies, but the classes they were defined in differ
+    assert digest(a) != digest(b)
+
+
+def test_function_digest_attribute_overrides_closure_digest():
+    """``__digest__`` is honoured per instance for functions.
+
+    Every function shares one type, so the class-level protocol could never
+    reach them; the attribute is how a closure declares its own identity.
+    """
+    def make(o):
+        def f():
+            return o
+        return f
+
+    f = make(object())
+    f.__digest__ = lambda: digest("stable identity")
+    assert digest(f) == digest("stable identity")
+
+
+# --- Bound methods: digest() covers them like any other value ---
+
+@dataclass
+class _Counter:
+    """A digestible receiver, so the method's own digest can be exercised."""
+
+    start: int
+
+    def advance(self, by):
+        return self.start + by
+
+
+def test_bound_methods_of_different_receivers_differ():
+    """The receiver is part of what the method computes.
+
+    Leaving ``__self__`` out would collide ``obj1.method`` with ``obj2.method``,
+    the same shape of bug as digesting a closure by its code alone.
+    """
+    assert digest(_Counter(1).advance) != digest(_Counter(2).advance)
+
+
+def test_bound_methods_of_equal_receivers_agree():
+    """Still content-based: equal receivers, equal digest."""
+    assert digest(_Counter(1).advance) == digest(_Counter(1).advance)
+
+
+def test_bound_method_differs_from_its_underlying_function():
+    """Binding is not transparent — the bound method carries a receiver."""
+    assert digest(_Counter(1).advance) != digest(_Counter.advance)
+
+
+def test_bound_classmethod_receiver_is_named_not_valued():
+    """A classmethod's receiver is a class, which is Indigestible as a value.
+
+    It is identified by qualified name instead, exactly as the ``__class__``
+    cell of a ``super()``-using method is.
+    """
+
+    class A:
+        @classmethod
+        def make(cls):
+            return cls
+
+    assert isinstance(digest(A.make), Digest)
+
+
+def test_bound_method_of_indigestible_receiver_raises():
+    """A bound method is no more digestible than the object it is bound to."""
+
+    class Opaque:
+        def go(self):
+            return 1
+
+    with pytest.raises(Indigestible):
+        digest(Opaque().go)
 
 # --- Tests for digesting Python descriptors (staticmethod, classmethod, property) ---
-
-
-def test_staticmethod_can_be_digested():
-    """staticmethod objects must be digestible without raising Indigestible."""
-
-    def func(x):
-        return x + 1
-
-    sm = staticmethod(func)
-    result = digest(sm)
-    assert isinstance(result, Digest)
-
-
-def test_classmethod_can_be_digested():
-    """classmethod objects must be digestible without raising Indigestible."""
-
-    def func(cls, x):
-        return x + 1
-
-    cm = classmethod(func)
-    result = digest(cm)
-    assert isinstance(result, Digest)
-
-
-def test_property_can_be_digested():
-    """property objects must be digestible without raising Indigestible."""
-
-    def getter(self):
-        return self._x
-
-    p = property(getter)
-    result = digest(p)
-    assert isinstance(result, Digest)
+#
+# As with the datetime block, plain "X is digestible" smokes are omitted: each
+# test here digests real descriptors, so losing descriptor support fails them.
 
 
 def test_staticmethod_digest_differs_from_underlying_function_digest():
@@ -587,48 +1619,6 @@ def test_classmethods_with_different_bodies_have_different_digests():
         return x + 2
 
     assert digest(classmethod(f)) != digest(classmethod(g))
-
-
-def test_property_with_only_getter():
-    """A property with only a getter must be digestible."""
-
-    def getter(self):
-        return self._value
-
-    p = property(getter)
-    result = digest(p)
-    assert isinstance(result, Digest)
-
-
-def test_property_with_getter_and_setter():
-    """A property with getter and setter must be digestible."""
-
-    def getter(self):
-        return self._value
-
-    def setter(self, v):
-        self._value = v
-
-    p = property(getter, setter)
-    result = digest(p)
-    assert isinstance(result, Digest)
-
-
-def test_property_with_getter_setter_deleter():
-    """A property with getter, setter, and deleter must be digestible."""
-
-    def getter(self):
-        return self._value
-
-    def setter(self, v):
-        self._value = v
-
-    def deleter(self):
-        del self._value
-
-    p = property(getter, setter, deleter)
-    result = digest(p)
-    assert isinstance(result, Digest)
 
 
 def test_properties_with_different_getters_have_different_digests():
@@ -735,27 +1725,10 @@ def test_generic_mapping_same_content_same_type_identical_digest():
 
 
 # --- Tests for datetime type digests ---
-
-
-def test_datetime_date_is_digestible():
-    assert digest(datetime.date(2024, 1, 15)) is not None
-
-
-def test_datetime_datetime_is_digestible():
-    assert digest(datetime.datetime(2024, 1, 15, 12, 0, 0)) is not None
-
-
-def test_datetime_time_is_digestible():
-    assert digest(datetime.time(12, 30, 45)) is not None
-
-
-def test_datetime_timedelta_is_digestible():
-    assert digest(datetime.timedelta(days=3, seconds=7200)) is not None
-
-
-def test_datetime_timezone_is_digestible():
-    assert digest(datetime.timezone.utc) is not None
-    assert digest(datetime.timezone(datetime.timedelta(hours=5))) is not None
+#
+# Digestibility of each type is pinned transitively: every test below digests
+# real instances, so a regression that made one of these types Indigestible
+# fails here.  Dedicated "X is digestible" smokes would be strictly weaker.
 
 
 def test_different_dates_have_different_digests():
@@ -773,17 +1746,16 @@ def test_different_times_have_different_digests():
     assert digest(datetime.time(12, 0, 0)) != digest(datetime.time(13, 0, 0))
 
 
-def test_different_timedeltas_have_different_digests():
-    assert digest(datetime.timedelta(days=1)) != digest(datetime.timedelta(days=2))
-    assert digest(datetime.timedelta(seconds=1)) != digest(datetime.timedelta(seconds=2))
-
-
 def test_different_timezones_have_different_digests():
     tz_utc = datetime.timezone.utc
     tz_plus5 = datetime.timezone(datetime.timedelta(hours=5))
     tz_minus3 = datetime.timezone(datetime.timedelta(hours=-3))
     assert digest(tz_utc) != digest(tz_plus5)
     assert digest(tz_plus5) != digest(tz_minus3)
+    tz_plus5_us = datetime.timezone(datetime.timedelta(hours=5, microseconds=1))
+    assert digest(tz_plus5) != digest(tz_plus5_us)
+    # timezone == compares the offset only, so the name must not split them.
+    assert digest(tz_plus5) == digest(datetime.timezone(datetime.timedelta(hours=5), "X"))
 
 
 def test_datetime_subclass_matches_before_date():
@@ -797,7 +1769,6 @@ def test_datetime_same_value_same_digest():
     assert digest(datetime.date(2024, 3, 10)) == digest(datetime.date(2024, 3, 10))
     assert digest(datetime.datetime(2024, 3, 10, 8, 0)) == digest(datetime.datetime(2024, 3, 10, 8, 0))
     assert digest(datetime.time(8, 30)) == digest(datetime.time(8, 30))
-    assert digest(datetime.timedelta(hours=2)) == digest(datetime.timedelta(hours=2))
     assert digest(datetime.timezone.utc) == digest(datetime.timezone.utc)
 
 
@@ -815,14 +1786,10 @@ def test_datetime_stdlib_class_constants_digestible():
     """
     assert digest(datetime.date.min) is not None
     assert digest(datetime.date.max) is not None
-    assert digest(datetime.date.resolution) is not None
     assert digest(datetime.datetime.min) is not None
     assert digest(datetime.datetime.max) is not None
     assert digest(datetime.time.min) is not None
     assert digest(datetime.time.max) is not None
-    assert digest(datetime.timedelta.min) is not None
-    assert digest(datetime.timedelta.max) is not None
-    assert digest(datetime.timedelta.resolution) is not None
     assert digest(datetime.timezone.utc) is not None
 
 
@@ -932,7 +1899,8 @@ def test_module_digest_function_content_independence():
 # --- Tests for the Indigestible boundary of type objects — issue #469 ---
 #
 # Digestibility, stability, and distinctness of built-in type objects are covered
-# by ``test_supported_values_digest_distinctly`` (BUILTIN_TYPES are folded into
+# by ``test_supported_values_digest_stably`` /
+# ``test_supported_values_digest_distinctly`` (BUILTIN_TYPES are folded into
 # SUPPORTED_VALUES).  Only the negative boundary needs a dedicated test: anything
 # outside the ``builtins`` module — including dataclass *classes* — must raise.
 

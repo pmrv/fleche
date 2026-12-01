@@ -7,6 +7,10 @@ Fleche lets you retrieve previously cached calls that "match" a template using t
 
 - From a function wrapper (recommended): ``myfunc.query(*args, metadata={...}, **kwargs)``
 - From the active cache directly via a QueryCall template: ``cache().query(QueryCall(...))``
+- From the active cache with keyword arguments instead of building a
+  ``QueryCall`` by hand: ``cache().query(name="add")`` (accepts the same
+  keywords as ``QueryCall``; passing both a template and keywords raises
+  ``TypeError``)
 
 When querying, any field in the template set to ``None`` acts as a wildcard. For arguments and result, values are compared using digest semantics (i.e., digest(template_value) == digest(stored_value)).
 
@@ -71,6 +75,30 @@ Behavior details
 - For arguments and result, equality is by digest: the template value and the stored value are each passed through :func:`~fleche.digest.digest` and the resulting hex strings are compared.  Pass a :class:`~fleche.digest.Digest` instance (e.g. via :func:`~fleche.D`) to match by a known digest without re-hashing; a plain ``str`` — even one that looks like a hex digest — is hashed as a string value and will not match.
 - Metadata filtering supports presence checks (empty dict) and equality on simple types (str, bool, int, float). Complex types (e.g., lists) are handled correctly via client-side filtering.
 
+.. warning::
+
+   **Known trap** (`issue #916 <https://github.com/pmrv/fleche/issues/916>`_): on a function decorated with
+   ``hash_version=False`` or ``hash_module=False``, ``.query()`` silently
+   matches nothing for calls made under it — even though ``.contains()``
+   correctly returns ``True`` for the same call. The query template built by
+   ``.query()`` always fills in the function's *real* ``version``/``module``,
+   while the stored record has that field nulled out by the ``hash_version``/
+   ``hash_module`` flag, so the two never match::
+
+      >>> from fleche import fleche, cache
+      >>> @fleche(version="v1", hash_version=False)
+      ... def add(a, b): return a + b
+
+      >>> with cache("memory"):
+      ...     add(1, 2)
+      ...     add.contains(1, 2)          # True
+      ...     add.query(1, 2).count()     # 0 -- silently wrong
+
+   The call *is* cached; only querying is broken. Until this is fixed,
+   avoid ``.query()`` on functions decorated with ``hash_version=False`` or
+   ``hash_module=False``, or query via ``cache().query(...)`` with an
+   explicit ``QueryCall`` that sets those fields to ``None`` yourself.
+
 
 Performance
 -----------
@@ -83,7 +111,9 @@ QueryIterator API
 Both ``myfunc.query(...)`` and ``cache().query(...)`` return a
 :class:`~fleche.query.QueryIterator`.  Iterating it yields
 :class:`~fleche.call.LazyCall` objects; the iterator can be consumed
-multiple times (each pass re-runs the underlying query).
+multiple times (each pass re-runs the underlying query) — with the
+exception of ``.groupby()``'s returned iterators, see the note under
+"Grouping" below.
 
 Inspection
 ~~~~~~~~~~
@@ -109,7 +139,7 @@ Filtering and ordering
 ``.filter(predicate) -> QueryIterator``
     Keep only calls for which ``predicate(call)`` is truthy.  Lazy.
 
-``.sorted(key=None, reverse=False) -> QueryIterator``
+``.sorted(key, reverse=False) -> QueryIterator``
     Sort by *key*, where *key* is a callable ``(LazyCall) -> Any`` or
     a string argument name.  Lazy.
 
@@ -126,14 +156,20 @@ Filtering and ordering
 Temporal helpers
 ~~~~~~~~~~~~~~~~
 
-Both require :class:`~fleche.metadata.Runtime` metadata (the default).
+Both need :class:`~fleche.metadata.Runtime` metadata (the default) to
+produce a meaningful order. A call missing it is simply excluded from the
+comparison — as long as at least one matching call has ``timestop``, the
+result is a true extremum among those that do.
 
 ``.latest() -> LazyCall``
     Call with the most recent ``timestop``.  Raises :exc:`IndexError` if
-    empty.
+    there are no matching calls at all, or :exc:`ValueError` if there are
+    matching calls but none of them carry ``timestop``.
 
 ``.oldest() -> LazyCall``
-    Call with the oldest ``timestop``.  Raises :exc:`IndexError` if empty.
+    Call with the oldest ``timestop``.  Raises :exc:`IndexError` if there
+    are no matching calls at all, or :exc:`ValueError` if there are
+    matching calls but none of them carry ``timestop``.
 
 Grouping
 ~~~~~~~~
@@ -143,6 +179,15 @@ Grouping
     callable or a string argument name.  Materialises the full result set
     to build the groups.
 
+.. note::
+
+   ``.groupby()`` materializes its results eagerly; the returned
+   ``QueryIterator``\ s are frozen snapshots of the calls matched at
+   ``.groupby()``-call time and will **not** reflect later changes to the
+   cache — unlike every other ``QueryIterator`` method, which re-runs the
+   underlying query on each pass. Re-query (or re-``groupby``) if the cache
+   may have changed since.
+
 Results and side effects
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -151,6 +196,7 @@ Results and side effects
     load per call).
 
 ``.table(arguments=(), results=False, shrink_keys=True) -> DataFrame``
+    Only available with pandas installed.
     Return a :class:`~pandas.DataFrame` summarising the matched calls.
     Pass argument names (or ``True`` for all) via *arguments* to include
     them as columns; set ``results=True`` to add a ``result`` column.
@@ -166,3 +212,13 @@ Results and side effects
     :class:`~fleche.caches.BaseCache`).  Skips entries already present
     unless ``overwrite=True``.  Set ``pop=True`` to evict them from the
     source after transfer.
+
+
+Provenance
+----------
+A cached result is addressed by its call key, and that key, together with the
+call's stored argument digests, is the result's provenance. Ask fleche for it
+where you need it: ``f.digest(*args, **kwargs)`` gives the key of a known call,
+``f.query(...)`` finds stored calls, and a call's ``arguments`` link it to its
+inputs (see :doc:`lazy_call`). Cached results then hold just the computed data,
+and fleche stays the single source of lineage.

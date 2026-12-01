@@ -34,9 +34,9 @@ jobs:
           # followed by whitespace, punctuation, or end-of-line, so a model is
           # selected with a space -- '@claude [haiku|sonnet|opus]'. This step only
           # maps that alias onto a --model arg; bare or unrecognised mentions fall
-          # back to sonnet. (A glued '@claude[model]' would not trigger the action.)
+          # back to opus. (A glued '@claude[model]' would not trigger the action.)
           body="${COMMENT_BODY}${REVIEW_BODY}"
-          model=sonnet
+          model=opus
           if [[ "$body" =~ @claude[[:space:]]*\[([a-zA-Z]+)\] ]]; then
             choice="${BASH_REMATCH[1],,}"
             case "$choice" in
@@ -51,8 +51,16 @@ jobs:
           echo "model=$model" >> "$GITHUB_OUTPUT"
           echo "Selected model: $model"
       - uses: anthropics/claude-code-action@v1
+        env:
+          # Headless runs exit when the turn ends, so a backgrounded command
+          # (e.g. the full test suite) is killed and its completion notice
+          # never arrives -- the run "succeeds" without committing. Force
+          # foreground execution and give it room to finish.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+          BASH_DEFAULT_TIMEOUT_MS: '1200000'
+          BASH_MAX_TIMEOUT_MS: '2400000'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          claude_args: '--model ${{ steps.model.outputs.model }} --effort high --allowedTools WebFetch Bash(pip:*) Bash(python:*) Bash(pytest:*) Bash(git:*) Bash(gh pr:*)'
+          claude_args: '--model ${{ steps.model.outputs.model }} --effort high --allowedTools WebFetch Bash(pip:*) Bash(python:*) Bash(pytest:*) Bash(ty:*) Bash(uv:*) Bash(jupyter:*) Bash(git:*) "Bash(gh pr:*)" "Bash(gh run:*)"'
           additional_permissions: |
             actions: read

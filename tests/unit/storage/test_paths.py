@@ -9,7 +9,7 @@ import pytest
 
 from collections import namedtuple
 
-from fleche.digest import digest, Indigestible, OPAQUE_ITERABLES
+from fleche.digest import digest, Indigestible
 from fleche.storage import ValueMixin, DestructuringMixin
 from fleche.storage.memory import MemoryBackend
 from fleche.storage.destructuring import DigestedMapping
@@ -459,17 +459,33 @@ def array_like(p):
     return _Rows([0, p])
 
 
-def test_find_path_skips_iterables_digest_never_looks_inside(tmp_path):
-    """The exclusions have to be exactly the ones ``digest`` itself makes.
+def test_find_path_looks_inside_object_arrays_only(tmp_path):
+    """Arrays are walked exactly as far as their digest reads elements.
 
-    A numpy object array is ``Iterable``, but ``digest`` matches it above the
-    ``Iterable`` arm and hashes its buffer — the elements never reach a digest,
-    so a path inside one cannot decide a key and there is nothing to report.
-    Walking it anyway would also mean walking every large numeric array.
+    fleche-numpy hashes a numeric buffer whole, so nothing in one can decide a
+    key and walking it would be pure cost.  A ``dtype=object`` array is
+    digested element by element — a path in one is read like a path in a list.
     """
-    arr = np.array([tmp_path, 1], dtype=object)
-    assert find_path(arr) is None
-    assert isinstance(arr, OPAQUE_ITERABLES)
+    assert find_path(np.array([tmp_path, 1], dtype=object)) is tmp_path
+    assert find_path(np.array([[1, [tmp_path]]], dtype=object)) is tmp_path
+    assert find_path(np.arange(10)) is None
+    assert find_path(np.array(["a", "b"])) is None
+
+    record = np.zeros(1, dtype=[("n", int), ("where", object)])
+    record["where"][0] = tmp_path
+    assert find_path(record) is tmp_path
+
+
+def test_find_path_looks_inside_pandas_object_data(tmp_path):
+    """fleche-pandas digests object columns and labels element by element too."""
+    pd = pytest.importorskip("pandas")
+    assert find_path(pd.Series([tmp_path, 1], dtype=object)) is tmp_path
+    assert find_path(pd.Index([tmp_path], dtype=object)) is tmp_path
+    assert find_path(pd.Series([1.0], index=pd.Index([tmp_path], dtype=object))) is tmp_path
+    assert find_path(pd.DataFrame({"n": [1], "where": [tmp_path]})) is tmp_path
+    assert find_path(pd.DataFrame({"n": [1]}, index=pd.Index([tmp_path], dtype=object))) is tmp_path
+    assert find_path(pd.DataFrame({"n": [1, 2], "x": [0.5, 1.5]})) is None
+    assert find_path(pd.Series([1, 2])) is None
 
 
 def test_find_path_does_not_materialize_a_huge_range():

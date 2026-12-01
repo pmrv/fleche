@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64.0", "setuptools-scm>=8"]
+requires = ["setuptools>=64.0", "setuptools-scm>=9"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
@@ -9,6 +9,16 @@ package-dir = {""  = "src"}
 [tool.setuptools_scm]
 version_file = "src/fleche/_version.py"
 fallback_version = "0.0.0"
+# Development checkouts version as the next minor release (0.24.0.devN, not
+# 0.23.2.devN), so the sister packages can require an unreleased fleche as
+# `fleche >= 0.24.0.dev0`.
+version_scheme = "release-branch-semver"
+
+[tool.setuptools_scm.scm.git]
+# fleche's own tags are bare versions (0.23.1); the sister packages under src/
+# tag as fleche-numpy-1.0.0 etc., which setuptools-scm would otherwise parse as
+# a fleche version whenever one is the nearest tag.
+describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "[0-9]*"]
 
 [tool.pytest.ini_options]
 markers = [
@@ -30,13 +40,21 @@ classifiers = [
 ]
 license = "BSD-3-Clause"
 dependencies = [
-    'numpy >= 1.26',
-    'pandas >= 2.2, <4',
     'pyiron-snippets >= 1.1',
     'filelock >= 3.4',
 ]
 
 [project.optional-dependencies]
+# Digest hooks for third-party types, released from src/ in this repository.
+numpy = [
+    "fleche-numpy",
+]
+pandas = [
+    "fleche-pandas",
+]
+ase = [
+    "fleche-ase",
+]
 docs = [
     "sphinx",
     "shibuya",
@@ -54,7 +72,7 @@ sqlalchemy = [
     "sqlalchemy >= 2",
 ]
 bagofholding = [
-    "bagofholding == 0.1.12",
+    "bagofholding >=0.1.12,<0.1.17",
 ]
 ssh = [
     # SshCache uses cloudpickle for its wire protocol — required, not optional.
@@ -62,11 +80,15 @@ ssh = [
 ]
 tests = [
     "pytest >= 7.4",
+    # The suite digests arrays and frames throughout; CI installs the sister
+    # packages too (src/fleche-numpy, src/fleche-pandas), which need these.
+    "numpy >= 1.26",
+    "pandas >= 2.2, <4",
     "hypothesis >= 6.100",
     "cloudpickle >= 2",
     "dill >= 0.3",
     "sqlalchemy >= 2",
-    "bagofholding == 0.1.12",
+    "bagofholding >=0.1.12,<0.1.17",
     "nbconvert >= 6.5",
     "ipykernel >= 6.26",
     "tabulate >= 0.8",
@@ -76,5 +98,10 @@ executorlib = [
     "executorlib",
 ]
 ty = [
-    "ty == 0.0.69",
+    "ty == 0.0.108",
 ]
+
+[tool.ty.environment]
+# The sister packages under src/ are first-party code too; ty does not follow
+# setuptools' editable-install finders to them.
+root = ["src", "src/fleche-numpy", "src/fleche-pandas", "src/fleche-ase"]

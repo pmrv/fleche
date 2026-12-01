@@ -83,7 +83,14 @@ are the whole reason a concrete class needs no method bodies.
 
 The two differ in where the key comes from.
 :class:`~fleche.storage.base.ValueMixin` hashes the value
-(``key = digest(value)``) unless one is passed in;
+(``key = digest(value)``) unless one is passed in, and skips the write when
+the key is already present: an entry under a content digest holds an equal
+value already.  That is only sound because every backend's ``put`` publishes
+a key once its entry is complete and never earlier — see
+:meth:`~fleche.storage.base.StorageBackend.put`.  An entry that is present but
+damaged anyway is caught on read: a backend that recognises the damage
+raises :class:`~fleche.storage.base.CorruptEntry`, ``load`` evicts the entry,
+and the next ``save`` writes it again;
 :class:`~fleche.storage.base.CallMixin` takes it from the record
 (``key = call.to_lookup_key()``) and evicts any existing entry first, because
 a re-save under the same lookup key is an overwrite rather than a second
@@ -346,8 +353,10 @@ Registration and config
 
 :func:`~fleche.storage.base.register_storage` maps a ``(name, kind)`` pair
 from a config file onto a constructor, and is what makes a class acceptable to
-:func:`fleche.config.storage_to_config` in the other direction.  Two details
-matter when adding a backend:
+:func:`fleche.config.storage_to_config` in the other direction.  Each pair
+belongs to one class: registering another class under a taken pair raises
+``ValueError``, built-in names included (``"sql"`` even before its module is
+imported).  Two details matter when adding a backend:
 
 * The check is **exact-class**, not ``issubclass``.  A subclass inherits its
   parent's ``to_config`` and would serialize under the parent's ``type``, then

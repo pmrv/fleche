@@ -2,9 +2,7 @@
 
 [![docs](https://app.readthedocs.org/projects/fleche/badge/?version=latest)](https://fleche.readthedocs.io/en/latest/?badge=latest)
 
-
-
-
+Requires Python 3.11–3.14.
 
 A persistent caching solution for arbitrary Python functions - like `lru_cache` on steroids.
 
@@ -19,7 +17,7 @@ A persistent caching solution for arbitrary Python functions - like `lru_cache` 
 - **Configurable**: Control what gets hashed (version, module, code, arguments)
 - **Multiple Backends**: File (pickle, cloudpickle, dill), SQLAlchemy, Bagofholding, and more
 - **Thread-Safe**: Safe for use in multi-threaded environments
-- **Type-Aware**: Works seamlessly with NumPy, Pandas, and custom types
+- **Type-Aware**: Works seamlessly with NumPy, Pandas (via the `fleche-numpy` and `fleche-pandas` companion packages), and custom types
 
 ## Installation
 
@@ -29,6 +27,14 @@ A persistent caching solution for arbitrary Python functions - like `lru_cache` 
 pip install fleche
 ```
 
+numpy arrays and pandas objects are digested by companion packages that live in this repository under `src/` and are released on their own:
+
+```bash
+pip install "fleche[numpy,pandas]"   # same as: pip install fleche fleche-numpy fleche-pandas
+```
+
+Without them, fleche refuses arrays and frames as `Indigestible`.
+
 ### With conda
 
 `fleche` is available on [conda-forge](https://conda-forge.org/). Two packages are
@@ -37,7 +43,8 @@ published:
 - **`fleche-base`** — the core library only (no optional dependencies)
 - **`fleche`** — the full install, which also pulls in the optional dependencies
   (`cloudpickle`, `dill`, `sqlalchemy`, and `bagofholding`), enabling the SQL,
-  SSH, alternate-serialization, and Bagofholding features out of the box
+  SSH, alternate-serialization, and Bagofholding features out of the box, plus
+  `fleche-numpy` and `fleche-pandas`
 
 ```bash
 # Core library only
@@ -51,25 +58,25 @@ conda install -c conda-forge fleche
 
 ```bash
 # For SQL storage
-pip install fleche[sqlalchemy]
+pip install "fleche[sqlalchemy]"
 
 # For alternate serialization formats
-pip install fleche[cloudpickle,dill]
+pip install "fleche[cloudpickle,dill]"
 
 # For Bagofholding storage
-pip install fleche[bagofholding]
+pip install "fleche[bagofholding]"
 
 # For SshCache (sharing caches across machines over SSH) — requires cloudpickle
-pip install fleche[ssh]
+pip install "fleche[ssh]"
 
 # For running cached calls through executorlib executors
-pip install fleche[executorlib]
+pip install "fleche[executorlib]"
 
 # For documentation
-pip install fleche[docs]
+pip install "fleche[docs]"
 
-# For development and testing
-pip install fleche[tests]
+# For development and testing, from a checkout (the suite needs the sister packages too)
+pip install -e ".[tests]" -e src/fleche-numpy -e src/fleche-pandas -e src/fleche-ase
 ```
 
 See the [Optional dependencies](https://fleche.readthedocs.io/en/latest/installation.html#optional-dependencies)
@@ -114,7 +121,7 @@ if compute.contains(5):
 else:
     result = compute(5)
 
-# Get Call object with metadata
+# Get the Call object used for lookup (no result/metadata yet — see .query() for stored metadata)
 call = compute.call(5)
 ```
 
@@ -144,12 +151,11 @@ def my_function(x):
 ### File Storage
 - Stores cache in filesystem using pickle (or cloudpickle/dill)
 - Persistent across runs
-- XDG Base Directory Specification compliant when configured
 
 ### SQL Storage
 - Requires `sqlalchemy`
 - **Call storage only** — stores call records (function name, arguments, metadata) in a SQL database; a separate value backend (file or memory) is still required for results
-- SQLite is the primary tested backend; any SQLAlchemy-supported database should work
+- SQLite, PostgreSQL, and MySQL/MariaDB are exercised in CI; any other SQLAlchemy-supported database should work
 - Enables efficient server-side filtering when querying cached calls
 
 ### SSH (remote) Cache
@@ -158,7 +164,8 @@ def my_function(x):
 - Stack with a local cache to read-through to a shared remote one — see `fleche.remote.SshCache`
 
 ### Custom Backends
-Implement the `Storage` interface to create custom backends.
+Subclass `ValueStorage`/`CallStorage` (via `StorageBackend` plus `ValueMixin`/
+`CallMixin`, see `fleche.storage`) to create custom backends.
 
 ## Advanced Features
 
@@ -233,6 +240,6 @@ BSD-3-Clause License - see LICENSE file for details.
 
 ## Resources
 
-- **Documentation**: See `docs/` directory
+- **Documentation**: https://fleche.readthedocs.io
 - **Tests**: See `tests/` for usage examples
 - **Benchmarks**: See `benchmarks/` for performance metrics

@@ -1,8 +1,10 @@
 Installation Guide
 ==================
 
-Normal installation
--------------------
+Installing with pip
+--------------------
+
+Requires Python >=3.11, <3.15.
 
 .. code-block:: bash
 
@@ -17,7 +19,9 @@ packages are published:
 * ``fleche-base`` -- the core library only (no optional dependencies).
 * ``fleche`` -- the full install, which also pulls in the optional dependencies
   (``cloudpickle``, ``dill``, ``sqlalchemy`` and ``bagofholding``), enabling the
-  SQL, SSH, alternate-serialization and Bagofholding features out of the box.
+  SQL, SSH, alternate-serialization and Bagofholding features (see the ``ssh``
+  row below for the extra runtime requirement it carries), and the
+  ``fleche-numpy`` and ``fleche-pandas`` companion packages.
 
 .. code-block:: bash
 
@@ -61,7 +65,9 @@ brackets, e.g. ``pip install "fleche[sqlalchemy,ssh]"``.
      - ``pip install "fleche[ssh]"``
      - :class:`~fleche.remote.SshCache`, which forwards a whole cache to a
        remote host over SSH. Pulls in ``cloudpickle`` (its wire protocol), so
-       it is required rather than optional.
+       it is required rather than optional. Also requires a working ``ssh``
+       client on ``PATH``, and a matching ``fleche[ssh]`` (or full) install on
+       the remote host -- see :doc:`dev/ssh_cache`.
    * - ``executorlib``
      - ``pip install "fleche[executorlib]"``
      - Running cached calls through `executorlib
@@ -70,9 +76,25 @@ brackets, e.g. ``pip install "fleche[sqlalchemy,ssh]"``.
    * - ``docs``
      - ``pip install "fleche[docs]"``
      - The packages needed to build this documentation (see below).
+   * - ``numpy``
+     - ``pip install "fleche[numpy]"``
+     - Digests of numpy arrays, ``np.bool_`` and ``np.timedelta64``, through the
+       ``fleche-numpy`` companion package (see below).
+   * - ``pandas``
+     - ``pip install "fleche[pandas]"``
+     - Digests of pandas frames, series, indices, ``pd.Timedelta`` and
+       ``pd.NA``, through the ``fleche-pandas`` companion package (see below),
+       and ``table()`` on caches and queries.
+   * - ``ase``
+     - ``pip install "fleche[ase]"``
+     - Digests of ASE objects, through the ``fleche-ase`` companion package
+       (see below).
    * - ``tests``
      - ``pip install "fleche[tests]"``
-     - The full test suite plus every optional backend it exercises.
+     - The full test suite plus every optional backend it exercises. The suite
+       also needs the companion packages; from a checkout, install them
+       alongside: ``pip install -e ".[tests]" -e src/fleche-numpy -e
+       src/fleche-pandas -e src/fleche-ase``.
 
 .. note::
 
@@ -88,19 +110,25 @@ Digest support for third-party libraries ships as separate companion packages
 that register themselves via :doc:`entry points <digests/entry_points>` —
 installing them alongside ``fleche`` is all that is needed:
 
+* ``fleche-numpy`` (`PyPI <https://pypi.org/project/fleche-numpy/>`__) —
+  arrays, ``np.bool_`` and ``np.timedelta64``; see :doc:`digests/numpy`.
+* ``fleche-pandas`` (`PyPI <https://pypi.org/project/fleche-pandas/>`__) —
+  ``DataFrame``, ``Series``, ``Index``, ``pd.Timedelta`` and ``pd.NA``; see
+  :doc:`digests/pandas`. Pulls in ``fleche-numpy``.
 * ``fleche-ase`` (`PyPI <https://pypi.org/project/fleche-ase/>`__) — digest
-  hooks for the Atomic Simulation Environment: ``ase.Atoms``,
-  ``VibrationsData`` and ``Calculator`` objects.
+  hooks for the Atomic Simulation Environment; see :doc:`digests/ase` for
+  exactly which types it covers.
 
 .. code-block:: bash
 
-   pip install fleche-ase
+   pip install fleche-numpy fleche-pandas fleche-ase
 
-Installing documentation (optional)
------------------------------------
+``fleche-numpy``, ``fleche-pandas`` and ``fleche-ase`` live in the fleche
+repository, under ``src/``, and are versioned and released independently of
+``fleche``.
 
-The documentation relies on a few extra packages. They are provided as an optional
-extra named ``docs``. To install them together with the library you can run:
+Installing documentation
+-------------------------
 
 .. code-block:: bash
 
@@ -110,7 +138,7 @@ If you are developing the project in an editable checkout, use:
 
 .. code-block:: bash
 
-   pip install -e .[docs]
+   pip install -e ".[docs]"
 
 Building the docs locally
 -------------------------

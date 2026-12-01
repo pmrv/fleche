@@ -14,8 +14,10 @@ sub-structure that appears in more than one saved value — or many times inside
 the same value — is stored exactly once.
 
 Containers that are destructured: :class:`list`, :class:`tuple`,
-:class:`dict`, :mod:`dataclasses` instances, and ``attrs`` instances.
-Everything else is treated as an opaque leaf (see `Special cases`_).
+:class:`dict`, :mod:`dataclasses` instances, ``attrs`` instances, and, with
+fleche-numpy installed, numpy arrays of ``dtype=object``.  Scalars are leaves,
+and so are namedtuples and the types the :doc:`plugins <../plugins>` declare
+as such; everything else is treated as an opaque leaf.
 
 Deduplication
 -------------
@@ -38,7 +40,9 @@ The ``remaining_depth`` parameter
 
 How finely a value is split is controlled by the ``remaining_depth`` option of
 the value backend (integer, default ``1``).  Depth is measured *up from the
-leaves*: a scalar (:class:`int`, :class:`str`, :class:`bytes`, …) has depth 0,
+leaves*: a scalar (a number, :class:`str`, :class:`bytes`, ``None``, a
+:mod:`datetime` date, time or timedelta, ``np.bool_``, ``pd.NA``, a
+:func:`~collections.namedtuple`) has depth 0,
 and a container has depth ``1 + max(child depths)``.  Note that this is not
 the distance from the root — two siblings can have different depths.
 
@@ -79,22 +83,45 @@ A few kinds of value deliberately break the depth pattern:
          namedtuples versus plain tuples, and empty containers.
    :width: 100%
 
-**Opaque objects.**  Values with no registered destructurer — numpy arrays,
-sets, arbitrary objects — are assigned depth ∞.  They can never be inlined and
-always get an entry of their own, at every ``remaining_depth``.
+**Opaque objects.**  Values with no registered destructurer — sets, arbitrary
+objects — are assigned depth ∞.  They can never be inlined and always get an
+entry of their own, at every ``remaining_depth``.
 
 **∞ propagates upward.**  Since a container's depth is
 ``1 + max(child depths)``, a container holding an opaque value is depth ∞ as
 well and also splits at every setting.
 
+**Types declared by the plugins.**  The :doc:`plugins <../plugins>` declare
+how their types are stored; see the page of each.  Without the package
+installed, its types are opaque.
+
 **Namedtuples.**  A plain tuple destructures normally, but a
-:func:`~collections.namedtuple` is kept opaque on purpose: its constructor
-does not accept a single iterable the way :class:`tuple` does, so fleche
-refuses to take it apart.
+:func:`~collections.namedtuple` is never taken apart: its constructor does not
+accept a single iterable the way :class:`tuple` does.  It counts as a scalar
+(depth 0) instead and inlines whole into its parent, fields included — even a
+field that would be opaque on its own.
 
 **Empty containers.**  ``[]``, ``()``, and ``{}`` count as scalars (depth 0):
 there is nothing to split, so they inline with their parent like any other
 leaf.
+
+**Records are rebuilt without construction.**  A destructured dataclass or
+attrs instance is read back via :py:meth:`object.__new__` plus
+:py:meth:`object.__setattr__` for each field, bypassing ``__init__``,
+``__post_init__``, attrs converters and attrs validators.  Validators do not
+re-run on load, and attributes that are not fields (set in ``__post_init__``,
+say) are not stored and do not come back.  Make sure your validators express
+*invariants of the data*, not *side effects to perform on construction*.
+
+**Records with pickle hooks are stored whole.**  A dataclass or attrs instance
+whose class has any pickle hook other than :class:`object`'s —
+``__getstate__``, ``__setstate__``, ``__reduce__``, ``__reduce_ex__``,
+``__getnewargs__`` or ``__getnewargs_ex__``, its own or inherited — is never
+taken apart.  It is opaque (depth ∞), and the backend's serializer pickles it,
+so the hooks run in both directions.  That includes the hooks ``dataclasses``
+writes for frozen slotted classes and ``attrs`` writes for slotted ones (the
+default for ``attrs.define``), so those records are stored whole too.  Their
+digest is unaffected.
 
 Extending and inspecting
 ------------------------

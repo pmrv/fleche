@@ -163,9 +163,11 @@ destructures *is* the list of places a nested path gets content treatment.
 That list is
 :data:`~fleche.storage.destructuring._DESTRUCTURERS`: ``dict``,
 ``OrderedDict``, ``list``, ``tuple`` (**exact types** — see below),
-``dataclasses`` and ``attrs`` classes.  See :doc:`/storage/destructuring` for
-what destructuring is and how ``remaining_depth`` shapes it, and
-:ref:`extending-destructurer` for how to add your own container to the list.
+``dataclasses`` and ``attrs`` classes, plus whatever installed packages
+register (``fleche-numpy`` adds ``dtype=object`` arrays).  See
+:doc:`/storage/destructuring` for what destructuring is and how
+``remaining_depth`` shapes it, and :ref:`extending-destructurer` for how to add
+your own container to the list.
 
 Within those, paths are found nested to any depth, as values *or* as dict
 keys, and everything above about identity, materialization, and lifetime
@@ -197,7 +199,10 @@ Three caveats specific to nesting:
 * **Only listed container types are traversed.**  Subclasses — including
   ``defaultdict``, ``Counter``, and ``namedtuple`` — and other containers
   (``set``, plain classes that are not dataclass/attrs) are stored **verbatim**
-  as opaque values.
+  as opaque values.  So is a dataclass or ``attrs`` class with pickle hooks of
+  its own (``__getstate__``, ``__reduce__``, ...): storage leaves those to the
+  serializer.  That includes the hooks ``attrs`` writes for slotted classes,
+  the ``attrs.define`` default, and ``dataclasses`` for frozen slotted ones.
 
 Opaque containers store paths by *location*
 -------------------------------------------

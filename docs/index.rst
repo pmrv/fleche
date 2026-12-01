@@ -16,7 +16,6 @@ Welcome to the **Fleche** library documentation.
     for numpy, pandas, and custom types
   - **Query support** – search and inspect cached calls as pandas DataFrames
   - **Configurable** – TOML-based project and global configuration
-  - **Thread-safe** – ``ContextVar``-based state management
 
 * **Get started** – see the :doc:`installation`.
 
@@ -52,7 +51,13 @@ Welcome to the **Fleche** library documentation.
 
    digests/digests_as_args
    digests/digest_equivalence
-   digests/entry_points
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Plugins
+   :hidden:
+
+   plugins
 
 .. toctree::
    :maxdepth: 2
@@ -63,6 +68,7 @@ Welcome to the **Fleche** library documentation.
    storage/destructuring
    storage/cache_stack
    storage/security
+   storage/sql_server
 
 .. toctree::
    :maxdepth: 2

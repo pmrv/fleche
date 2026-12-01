@@ -3,12 +3,13 @@ import json
 import logging
 import sys
 import threading
+import time
 from typing import Iterable, Any, List
 from pathlib import Path
 from dataclasses import dataclass, field
 from .base import Intent, KeyManagement, CallStorage, register_storage
 from .thread_safe import PerKeyLockMixin
-from ..call import DigestedCall, QueryCall
+from ..call import DigestedCall, QueryCall, metadata_matches
 from ..digest import Digest, DIGEST_LENGTH, digest
 
 from pyiron_snippets.import_alarm import ImportAlarm
@@ -31,6 +32,7 @@ with ImportAlarm(
         delete,
     )
     from sqlalchemy import event
+    from sqlalchemy.exc import DBAPIError, OperationalError
     from sqlalchemy.orm import (
         declarative_base,
         sessionmaker,
@@ -194,8 +196,11 @@ def _configure_sqlite_pragmas(engine, db_path: Path | None) -> None:
         return
 
     # WAL mode requires a real file; skip it for in-memory databases where it
-    # is a silent no-op but adds an unnecessary round-trip.
-    is_memory = str(engine.url).endswith(":memory:")
+    # is a silent no-op but adds an unnecessary round-trip.  Ask the parsed
+    # URL rather than ``str(url)``: SQLAlchemy percent-encodes the colons of
+    # ``:memory:`` when rendering, so a string match never fires.  ``None``
+    # is the bare ``sqlite://`` form, which is in-memory too.
+    is_memory = engine.url.database in (None, ":memory:")
 
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, connection_record):
@@ -227,6 +232,39 @@ def _configure_sqlite_pragmas(engine, db_path: Path | None) -> None:
         conn.exec_driver_sql(f"PRAGMA journal_mode={'WAL' if use_wal else 'DELETE'}")
 
 
+def _create_schema(engine, attempts: int = 5) -> None:
+    """Run ``create_all``, retrying when concurrent initializers collide.
+
+    ``create_all`` checks for each table and then creates the missing ones,
+    so processes opening the same empty server database at once race and
+    the losers fail on ``CREATE TABLE`` ("already exists" on MariaDB, a
+    unique violation on Postgres' catalog).  A retry sees the winner's
+    tables and skips them.
+    """
+    for attempt in range(1, attempts):
+        try:
+            Base.metadata.create_all(engine)
+            return
+        except DBAPIError:
+            time.sleep(0.05 * attempt)
+    Base.metadata.create_all(engine)
+
+
+_DEADLOCK_ATTEMPTS = 5
+
+
+def _is_deadlock(error: "OperationalError") -> bool:
+    """Whether *error* is the server aborting our transaction as a deadlock
+    victim (InnoDB 1213; Postgres SQLSTATE 40P01/40001), which is safe to
+    retry from the start."""
+    orig = error.orig
+    state = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if state in ("40P01", "40001"):
+        return True
+    args = getattr(orig, "args", ())
+    return bool(args) and args[0] == 1213
+
+
 @dataclass(frozen=True)
 class Sql(PerKeyLockMixin, CallStorage):
     """SQLAlchemy-backed CallStorage with JSON metadata and DB-backed expand()."""
@@ -254,7 +292,7 @@ class Sql(PerKeyLockMixin, CallStorage):
             if raw_path and raw_path != ":memory:":
                 db_path = Path(raw_path)
         _configure_sqlite_pragmas(engine, db_path)
-        Base.metadata.create_all(engine)
+        _create_schema(engine)
         object.__setattr__(self, "engine", engine)
         object.__setattr__(self, "session", sessionmaker(
             bind=engine, expire_on_commit=False, future=True
@@ -394,7 +432,18 @@ class Sql(PerKeyLockMixin, CallStorage):
             # ``contains`` / ``evict`` pre-check would be a redundant SELECT plus
             # an extra DELETE+COMMIT round-trip on collisions. Per-key locking via
             # ``PerKeyLockMixin`` keeps concurrent saves serialised (see
-            # ``test_sql_concurrent_save.py``).
+            # ``test_sql_concurrent_save.py``).  That lock is per process;
+            # across processes InnoDB may still pick concurrent inserts as
+            # deadlock victims, and the documented remedy is to retry.
+            for attempt in range(1, _DEADLOCK_ATTEMPTS):
+                try:
+                    return self._persist_call(call, key)
+                except OperationalError as e:
+                    if not _is_deadlock(e):
+                        raise
+                    logger.debug("Deadlock saving call %s, retrying", key)
+                    self._local.session.rollback()
+                    time.sleep(0.01 * attempt)
             return self._persist_call(call, key)
 
     def load(self, key: Digest | str) -> DigestedCall:
@@ -522,27 +571,10 @@ class Sql(PerKeyLockMixin, CallStorage):
 
             keys = [Digest(k) for (k,) in self._local.session.execute(stmt).all()]
 
-        # Yield loaded calls using existing loader (ensures metadata returned too)
-        def meta_matches(call: DigestedCall) -> bool:
-            specs = template.metadata
-            if not specs:
-                return True
-            for mname, filters in specs.items():
-                data = (call.metadata or {}).get(mname)
-                if data is None:
-                    return False
-                for kk, vv in (filters or {}).items():
-                    if vv is None:
-                        if kk not in data:
-                            return False
-                    else:
-                        if data.get(kk) != vv:
-                            return False
-            return True
-
+        # The SQL filters above only narrow the candidates; metadata_matches decides.
         for k in keys:
             c = self.load(k)
-            if meta_matches(c):
+            if metadata_matches(template.metadata, c.metadata):
                 yield c
 
 

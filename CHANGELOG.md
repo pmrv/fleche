@@ -1,5 +1,137 @@
 # Changelog
 
+## [0.26.0](https://github.com/pmrv/fleche/compare/0.25.0...0.26.0) (2026-11-19)
+
+
+### Features
+
+* **storage:** treat namedtuples as scalars (depth 0) when destructuring ([#1094](https://github.com/pmrv/fleche/issues/1094)) ([8076fba](https://github.com/pmrv/fleche/commit/8076fbab8e79252c7bcb68eb6bee2210d15f1b94))
+
+
+### Bug Fixes
+
+* **fleche-ase:** leave verbose out of thermochemistry digests ([#1102](https://github.com/pmrv/fleche/issues/1102)) ([0019268](https://github.com/pmrv/fleche/commit/00192687d1782b6c94ea701b58b88428dfca024f))
+* **query:** require a key for QueryIterator.sorted() ([#1100](https://github.com/pmrv/fleche/issues/1100)) ([1d96557](https://github.com/pmrv/fleche/commit/1d96557da7becb1e170388eba32d8cac7b40823a))
+* **storage:** store records with pickle hooks whole ([#1105](https://github.com/pmrv/fleche/issues/1105)) ([59aa783](https://github.com/pmrv/fleche/commit/59aa7836ab1c4a6ecb415e59e053bf43ac95216f))
+
+## [0.25.0](https://github.com/pmrv/fleche/compare/0.24.0...0.25.0) (2026-11-18)
+
+
+### Features
+
+* **fleche-ase:** move fleche-ase into the monorepo, as src/fleche-ase ([#1075](https://github.com/pmrv/fleche/issues/1075)) ([c02c0d9](https://github.com/pmrv/fleche/commit/c02c0d9aabad03d29300318d6e7148cb6cbda1be))
+* **storage:** ChildItems, a destructure entry point, and object arrays destructured by fleche-numpy ([#1074](https://github.com/pmrv/fleche/issues/1074)) ([d13095c](https://github.com/pmrv/fleche/commit/d13095c0e3e031354263c2b0b2a1c89e6e9ceb20))
+* **storage:** make the pickle-family gzip level configurable ([#1071](https://github.com/pmrv/fleche/issues/1071)) ([8fccf2e](https://github.com/pmrv/fleche/commit/8fccf2ef032d6d5af4b85d9a538dbdbfb1788fde))
+* **storage:** sister packages declare their types as depth-0 leaves ([#1083](https://github.com/pmrv/fleche/issues/1083)) ([644c64f](https://github.com/pmrv/fleche/commit/644c64f45e0031bf2d31ad934506a82d3395a5b3))
+
+
+### Bug Fixes
+
+* **fleche-ase:** digest ASE constraints through a hook ([#1085](https://github.com/pmrv/fleche/issues/1085)) ([03e3ce5](https://github.com/pmrv/fleche/commit/03e3ce58e7f9c0b07f480cd9acbf52eb271e44b0))
+* **storage:** inline None, datetimes, np.bool_ and pd.NA when destructuring ([#1073](https://github.com/pmrv/fleche/issues/1073)) ([6624faf](https://github.com/pmrv/fleche/commit/6624faf07e0e628118cdbb7baddb71e7657b1dcc))
+
+
+### Performance Improvements
+
+* **digest:** keep the hooks in stable tuples, checked once per type ([#1064](https://github.com/pmrv/fleche/issues/1064)) ([1b63408](https://github.com/pmrv/fleche/commit/1b634086261ee5ec9ba95dfc04c511f79cc2690a))
+* **storage:** import SQLAlchemy only when SQL storage is used ([#1061](https://github.com/pmrv/fleche/issues/1061)) ([dbfa83b](https://github.com/pmrv/fleche/commit/dbfa83b6c9968bdabfa2013334316de0fb6974a3))
+* **storage:** skip writing values that are already stored ([#1072](https://github.com/pmrv/fleche/issues/1072)) ([bb79642](https://github.com/pmrv/fleche/commit/bb79642f6dbcc0dcff1a6d18ff71e7df2435f0f0))
+
+## [0.24.0](https://github.com/pmrv/fleche/compare/0.23.1...0.24.0) (2026-11-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* code that relied on fleche to install numpy or pandas must depend on them itself, or on fleche[numpy] / fleche[pandas].
+* **digest:** digesting numpy arrays, np.bool_, np.timedelta64 or pandas objects requires fleche-numpy / fleche-pandas (the fleche[numpy] and fleche[pandas] extras). A type with both __digest__ and an entry-point hook digests by __digest__. fleche._hashing is renamed fleche.hashing.
+
+### Features
+
+* **digest:** move numpy and pandas digests into sister packages ([#1058](https://github.com/pmrv/fleche/issues/1058)) ([4aaebce](https://github.com/pmrv/fleche/commit/4aaebcedfd19d398a082427d88bc135b423314e5))
+* drop numpy and pandas from fleche's dependencies ([#1060](https://github.com/pmrv/fleche/issues/1060)) ([db48536](https://github.com/pmrv/fleche/commit/db48536623bdf971b953d0bded1dbc85dc4226b3))
+* **query:** import pandas only when table() is called ([#1059](https://github.com/pmrv/fleche/issues/1059)) ([52e8fab](https://github.com/pmrv/fleche/commit/52e8fabdef27eedd0d51364d65525530f0109e5f))
+
+## [0.23.1](https://github.com/pmrv/fleche/compare/0.23.0...0.23.1) (2026-11-15)
+
+
+### Bug Fixes
+
+* **benchmarks:** don't measure hit-phase timing against evicted keys ([#804](https://github.com/pmrv/fleche/issues/804)) ([3d9c242](https://github.com/pmrv/fleche/commit/3d9c242920dac7b729ba04f8b02ab6b863b65902))
+* **sql:** survive concurrent processes on a shared server database ([#1054](https://github.com/pmrv/fleche/issues/1054)) ([8f33053](https://github.com/pmrv/fleche/commit/8f330533a8d327b7a37ee7993ff830374d80b4af))
+* **state:** serialise BoundWrapper.func by value when not importable by reference ([#887](https://github.com/pmrv/fleche/issues/887)) ([ea20aff](https://github.com/pmrv/fleche/commit/ea20aff8c5a0cb35f82bff7d5b2136c00af2fe8b))
+
+## [0.23.0](https://github.com/pmrv/fleche/compare/0.22.4...0.23.0) (2026-11-14)
+
+
+### Features
+
+* **digest:** digest timedeltas by exact duration ([#1023](https://github.com/pmrv/fleche/issues/1023)) ([a2b9b88](https://github.com/pmrv/fleche/commit/a2b9b888d06a94fbb58596c260d3b9c61024a99c))
+
+
+### Bug Fixes
+
+* **storage:** report an unserialisable value as SaveError, not the serializer's exception ([#1049](https://github.com/pmrv/fleche/issues/1049)) ([a97d4dc](https://github.com/pmrv/fleche/commit/a97d4dc897ed1e1bf9705f589c0b81e1ef37ad46))
+
+## [0.22.4](https://github.com/pmrv/fleche/compare/0.22.3...0.22.4) (2026-11-06)
+
+
+### Bug Fixes
+
+* **call:** keep an explicit __version__ when the module cannot be imported ([#1028](https://github.com/pmrv/fleche/issues/1028)) ([f47005c](https://github.com/pmrv/fleche/commit/f47005c572d6c5eed65f6a28fab96b58bebef815))
+
+## [0.22.3](https://github.com/pmrv/fleche/compare/0.22.2...0.22.3) (2026-11-06)
+
+
+### Bug Fixes
+
+* **digest:** digest numbers by exact value through a downcast tree ([#1020](https://github.com/pmrv/fleche/issues/1020)) ([4daccb3](https://github.com/pmrv/fleche/commit/4daccb3f34bf9f6b87620105a1f7e8bfde11155f))
+
+## [0.22.2](https://github.com/pmrv/fleche/compare/0.22.1...0.22.2) (2026-10-23)
+
+
+### Bug Fixes
+
+* **digest:** digest object and structured numpy arrays by value ([#1010](https://github.com/pmrv/fleche/issues/1010)) ([35fae96](https://github.com/pmrv/fleche/commit/35fae964b3b1c7bc7ff2301fd830baad6c360538))
+* **digest:** hash pandas object columns pandas cannot hash faithfully ([#1006](https://github.com/pmrv/fleche/issues/1006)) ([c0eed1b](https://github.com/pmrv/fleche/commit/c0eed1bd75c1f5ff0c19d8ddb13baa1158653a13))
+
+## [0.22.1](https://github.com/pmrv/fleche/compare/0.22.0...0.22.1) (2026-09-03)
+
+
+### Bug Fixes
+
+* **digest:** fold captured variables and argument defaults into function digests ([#909](https://github.com/pmrv/fleche/issues/909)) ([cb9ed6c](https://github.com/pmrv/fleche/commit/cb9ed6c3e7c0f1a246b007cd023a28b8b72a52a9))
+
+## [0.22.0](https://github.com/pmrv/fleche/compare/0.21.2...0.22.0) (2026-08-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **storage:** ValuePickleFile/CallPickleFile (and other FileStorage subclasses that don't lock) no longer accept lock_timeout in their constructors; only config dicts retain backwards compatibility.
+* **caches:** calls of argument-mutating functions are recorded under the pre-call argument state; caches populated under the old keying re-execute once and re-record correctly.
+
+### Features
+
+* **caches:** seal call identity before the function body runs ([#793](https://github.com/pmrv/fleche/issues/793)) ([8d7dc91](https://github.com/pmrv/fleche/commit/8d7dc91a8e35fda6de6531e394b0f8c921846a4e))
+* **metadata:** add cputime/systime to Runtime metadata ([#851](https://github.com/pmrv/fleche/issues/851)) ([51d487f](https://github.com/pmrv/fleche/commit/51d487faac840f6bbce2eee9dde4e87f762dd006))
+* **storage:** atomic renames instead of file locks in pickle-family backends ([f9475e2](https://github.com/pmrv/fleche/commit/f9475e20d9a1965ed05c592f69cee98c5790844b))
+* **storage:** atomic renames instead of file locks in pickle-family backends ([#843](https://github.com/pmrv/fleche/issues/843)) ([efde8ac](https://github.com/pmrv/fleche/commit/efde8ac13dfc986e01b63920c5803bbcb6ec8685))
+
+
+### Bug Fixes
+
+* **digest:** correct duplicate entry-point-hook log in load_entry_points ([#864](https://github.com/pmrv/fleche/issues/864)) ([cc07be9](https://github.com/pmrv/fleche/commit/cc07be95f5361bca3f9a52883e687921c389eb40))
+* **notebooks:** pin a fork context for the process-pool examples ([6e40105](https://github.com/pmrv/fleche/commit/6e401058f3ced5912f16d9420049be16e6776464))
+
+
+### Miscellaneous Chores
+
+* release 2.0.0 ([43b33b1](https://github.com/pmrv/fleche/commit/43b33b1b54cc0e2d8dd305a70ae7c815c80046ac))
+
+
+### Code Refactoring
+
+* **storage:** drop lock_timeout from the lock-free file backends ([3db9f75](https://github.com/pmrv/fleche/commit/3db9f75309964b2cbfbdb3cb8e47ddb3d46ae345))
+
 ## [0.21.2](https://github.com/pmrv/fleche/compare/0.21.1...0.21.2) (2026-08-06)
 
 
