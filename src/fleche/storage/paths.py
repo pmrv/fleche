@@ -69,9 +69,10 @@ def find_path(value: Any) -> Path | None:
             # stops covering whatever a caller reaches for next.  Three
             # exclusions, each mirroring something ``digest`` does earlier:
             #
-            # * :data:`~fleche.digest.OPAQUE_ITERABLES` — matched above the
-            #   ``Iterable`` arm, hashing their own buffer without looking at
-            #   elements, so no path inside one can reach a digest.
+            # * numpy and pandas containers — digested by their sister
+            #   package's hook, never by the ``Iterable`` arm.  The hook hashes
+            #   a numeric buffer whole and reads only ``dtype=object`` elements
+            #   one by one, so those are all that is walked.
             # * ``range`` — its elements are ``int`` by construction, and
             #   materializing ``range(10**9)`` onto the stack to learn that
             #   would be a denial of service.
@@ -79,7 +80,10 @@ def find_path(value: Any) -> Path | None:
             #   a generator consumes it; ``digest`` has already done so by the
             #   time a value could ship, so there is nothing left in one for us
             #   to find anyway.
-            if isinstance(item, (digest.OPAQUE_ITERABLES, range)):
+            if digest._sister_package(type(item)) is not None:
+                stack.extend(_object_elements(item))
+                continue
+            if isinstance(item, range):
                 continue
             try:
                 if iter(item) is item:
@@ -88,6 +92,25 @@ def find_path(value: Any) -> Path | None:
                 continue
             stack.extend(item)
     return None
+
+
+def _object_elements(array: Any) -> list:
+    """The Python objects a numpy or pandas container holds.
+
+    Duck-typed, since fleche imports neither package.  A ``DataFrame`` or
+    ``Series`` is taken apart into its labels and its object-typed data, which
+    come back here as an ``Index`` or ``ndarray``; any other array-like yields
+    its elements only if its dtype can hold objects.
+    """
+    if hasattr(array, "columns"):  # DataFrame
+        return [array.index, array.columns, array.select_dtypes(include="object").to_numpy()]
+    if hasattr(array, "index") and hasattr(array, "to_numpy"):  # Series
+        return [array.index, array.to_numpy()]
+    if not getattr(getattr(array, "dtype", None), "hasobject", False):
+        return []
+    if hasattr(array, "to_numpy"):  # Index
+        array = array.to_numpy()
+    return array.ravel().tolist()
 
 
 class TempPath(type(Path())):  # ty: ignore[unsupported-base]

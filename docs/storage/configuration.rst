@@ -24,6 +24,16 @@ below).  The walk stops at the closest such file: files farther up the tree
 If no configuration file is discovered, ``fleche`` falls back to a default
 in-memory cache.
 
+A relative ``root`` (storage/template) or ``url`` (``sql`` calls) is resolved
+against the directory containing the ``fleche.toml`` that declared it, not
+against the process's current working directory. This is what makes a
+checked-in, machine-portable config file resolve to the *same* cache location
+no matter which subdirectory it is read from during the walk above. Absolute
+paths and ``~``-prefixed paths are unaffected. This resolution only happens
+for paths read from a config file — a ``root``/``url`` passed directly to
+``cache_from_config`` or ``storage_from_config`` still resolves against the
+CWD, as it always has.
+
 Reserved Cache Names
 --------------------
 
@@ -36,11 +46,10 @@ every call to ``cache("memory")``), so data stored in it persists for the lifeti
 the process.  It is **not** shared with other processes and is lost when the current
 process exits.
 
-Note that ``with cache("memory"):`` makes the memory cache active *only for the duration
-of the* ``with`` *block* — the previous cache is restored on exit.  To make the memory
-cache sticky (active until explicitly changed), discard the returned context manager::
-
-   cache("memory")   # sticky — memory cache stays active
+Like any string passed to ``cache()``, ``"memory"`` follows the usual
+``with``-scoped vs. sticky rules (see :doc:`/usage/tldr`); because the
+returned instance is interned, re-entering ``"memory"`` — sticky or
+scoped — always resumes the same in-process data.
 
 Example using the context-manager form to temporarily switch to memory caching:
 
@@ -93,7 +102,10 @@ The ``[default]`` section is used to configure the default behavior of ``fleche`
 ``cache``
 ~~~~~~~~~
 
-The ``cache`` key specifies the name of the default cache to use.
+The ``cache`` key specifies the default cache to activate: either the name
+of another section in this file (a string), or an inline cache config with
+the same shape a named section would have (``values``/``calls``, a
+``template`` table, etc.) — no separate section needed.
 
 Example:
 
@@ -101,6 +113,11 @@ Example:
 
    [default]
    cache = "mycache"
+
+.. code-block:: toml
+
+   [default]
+   cache.template = "memory"   # inline, no separate [mycache] section needed
 
 ``metadata``
 ~~~~~~~~~~~~
@@ -143,6 +160,8 @@ Cache sections
 You can define multiple cache configurations in the same file, each in its own section.
 
 Each cache section must define two storage backends: ``values`` and ``calls``. ``values`` is used to store the results of function calls, and ``calls`` is used to store the function call details.
+
+.. _cache-templates:
 
 Cache templates
 ~~~~~~~~~~~~~~~
@@ -208,7 +227,9 @@ Storage backends
 ~~~~~~~~~~~~~~~~
 
 Each storage backend is configured using a ``type`` key, see the table below. Other keys in the same dict are
-passed as keyword arguments to the storage constructor.
+passed as keyword arguments to the storage constructor. ``type`` values are
+case-sensitive lowercase strings (``"memory"``, not ``"Memory"``); an
+unrecognized value raises ``ValueError``.
 
 Example:
 
@@ -243,7 +264,7 @@ Available storage types
      - Filesystem backend, standard ``pickle``
        (:class:`~fleche.storage.ValuePickleFile` / :class:`~fleche.storage.CallPickleFile`)
      - ``root``
-     - ``compress``,
+     - ``compress``, ``compresslevel``,
        ``secret_key``, ``remaining_depth`` *(value only)*
    * - ``"cloudpickle"``
      - Filesystem backend, ``cloudpickle``; handles lambdas, closures, etc.
@@ -263,10 +284,10 @@ Available storage types
      - ``lock_timeout``,
        ``version_validator``, ``prefix_length``, ``remaining_depth`` *(value only)*
    * - ``"sql"``
-     - SQL via SQLAlchemy (:class:`~fleche.storage.Sql`).
+     - SQL via SQLAlchemy (:class:`~fleche.storage.sql.Sql`).
        *Call storage only.*
-     - ``url``
-     - ``echo``
+     - —
+     - ``url``, ``echo``
 
 Key descriptions
 ^^^^^^^^^^^^^^^^
@@ -275,7 +296,14 @@ Key descriptions
     Path to the storage directory (string; ``~`` is expanded).
 
 ``compress``
-    (bool, default ``false``) — gzip-compress each stored file.
+    (bool, default ``false``) — *pickle-family only.*  gzip-compress each
+    stored file.
+
+``compresslevel``
+    (int ``0``–``9``, default ``9``) — *pickle-family only.*  gzip level used
+    when ``compress`` is on and by ``compress_all()``; lower is faster and
+    larger.  Reading never depends on it, so it can be changed freely on an
+    existing cache.
 
 ``lock_timeout``
     (float, default ``1.0``) — maximum seconds to wait to acquire a file lock
@@ -294,12 +322,18 @@ Key descriptions
     ``FLECHE_SECRET_KEY`` environment variable.
 
 ``url``
-    SQLAlchemy connection URL, e.g. ``"sqlite:///~/.cache/fleche/calls.db"``.
-    Leading ``~`` is expanded to the home directory in ``sqlite:///`` URLs.
+    (str, default ``"sqlite:///:memory:"``) — *sql only.*  SQLAlchemy
+    connection URL, e.g. ``"sqlite:///~/.cache/fleche/calls.db"``. Leading
+    ``~`` is expanded to the home directory in ``sqlite:///`` URLs. This default is **not** persistent
+    — history vanishes when the process exits. It only applies to a bare
+    ``calls.type = "sql"`` block; the ``sql`` :ref:`template <cache-templates>`
+    below defaults ``url`` to the persistent ``sqlite:///root/calls.db``
+    instead.  For a PostgreSQL or MariaDB server shared by many workers, see
+    :ref:`sql-server`.
 
 ``echo``
-    (bool, default ``false``) — log all SQL statements to stderr (useful for
-    debugging).
+    (bool, default ``false``) — *sql only.*  Log all SQL statements to
+    stderr (useful for debugging).
 
 ``version_validator``
     (str, default omitted) — version validation strategy passed to
@@ -342,29 +376,26 @@ prefix bucket grows.
    calls.url = "sqlite:///~/.cache/fleche/calls.db"
 
 Since digests are SHA256 hex strings, the default ``prefix_length = 2``
-spreads keys across up to 256 files (``"00.h5"`` .. ``"ff.h5"``); smaller
-values group more keys per file (fewer files, more contention per file),
-larger values group fewer. Digests are already uniformly distributed, so
-bucket sizes stay roughly even without any extra bookkeeping. Set it to
-``0`` for the one-file-per-key layout, or to ``None`` (only possible when
-constructing the backend from Python — TOML cannot express ``None``) to
-infer the length from the files already in ``root``, falling back to the
-default on an empty root.
+spreads keys across up to 256 files (``"00.h5"`` .. ``"ff.h5"``); among
+grouping lengths of 1 and up, a smaller value groups more keys per file
+(fewer files, more contention per file) and a larger value groups fewer.
+``0`` is not the smallest grouping length but a special case that disables
+multi-bagging entirely, reverting to one file per key — the opposite
+extreme from grouping. Digests are already uniformly distributed, so bucket
+sizes stay roughly even without any extra bookkeeping. Set it to ``None``
+(only possible when constructing the backend from Python — TOML cannot
+express ``None``) to infer the length from the files already in ``root``,
+falling back to the default on an empty root.
 
 ``prefix_length`` is checked against the files already present in ``root``
 when the storage is constructed: opening an existing cache directory with a
 different ``prefix_length`` raises a ``ValueError`` instead of silently
-leaving the old entries unreachable.  To re-shard an existing cache, open it
-with its current ``prefix_length`` and call
+leaving the old entries unreachable.  To re-shard an existing cache, call
 :meth:`~fleche.storage.bagofholding_file.BagOfHoldingH5FileBackend.refix`
-with the new length (``0`` for per-key), which moves every stored entry into
-the new layout and returns a storage addressing it (the original instance is
-left untouched and sees the drained old layout).  A root left with *several*
-layouts — e.g. by an interrupted ``refix`` — cannot be opened normally;
-repair it with
-:meth:`~fleche.storage.bagofholding_file.BagOfHoldingH5FileBackend.consolidate`,
-which migrates every prefix length it finds to a target length and returns
-the resulting storage.
+with the new length; to repair a root left with several layouts (e.g. after
+an interrupted ``refix``), use
+:meth:`~fleche.storage.bagofholding_file.BagOfHoldingH5FileBackend.consolidate`.
+See their docstrings for the exact atomicity/resumability guarantees.
 
 .. _configuring-destructuring:
 
@@ -372,28 +403,12 @@ Destructuring
 ^^^^^^^^^^^^^
 
 Most value backends (``"memory"``, ``"pickle"``, ``"cloudpickle"``,
-``"dill"``, ``"bagofholding_hdf"``) store collections (:class:`list`,
-:class:`tuple`, :class:`dict`) by *destructuring* them: each element is stored
-independently under its own cache key, and on load the original structure is
-reassembled.  This avoids redundant storage of shared sub-structures across
-different cached calls.  See :doc:`destructuring` for a full discussion with
-figures, including the special cases (opaque objects, namedtuples, empty
-containers).
+``"dill"``, ``"bagofholding_hdf"``) *destructure* collections into separate
+storage entries rather than storing them as one blob — see :doc:`destructuring`
+for the full explanation, with figures.
 
-The optional ``remaining_depth`` key (integer, default ``1``) controls the granularity:
-
-* ``remaining_depth = 0`` — maximum splitting: every element at every nesting level is
-  stored as a separate entry.
-* ``remaining_depth = N`` (positive) — elements whose structural depth is less than *N*
-  are stored inline within their parent entry rather than as separate entries.
-  Depth is measured from the deepest scalar leaf: scalars (:class:`int`, :class:`str`,
-  etc.) have depth 0; a container has depth ``1 + max(children depths)``.
-  With ``remaining_depth = 1`` (the default), scalars (depth 0) are inlined into
-  their parent container, so a flat list or dict of only scalars becomes a single
-  cache entry.  Nested sub-collections (depth ≥ 1) are still stored as separate
-  entries.
-
-Higher values mean fewer, larger storage entries and less structural sharing between calls.
+The optional ``remaining_depth`` key (integer, default ``1``) controls the
+granularity; see :doc:`destructuring` for the depth rule.
 
 Example:
 
@@ -505,6 +520,73 @@ read from without risking a write to any of them.
    values.root = "/shared/teammate/.cache/fleche/values"
    calls.type = "cloudpickle"
    calls.root = "/shared/teammate/.cache/fleche/calls"
+
+``type = "ssh"`` — remote caches
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A cache section (or a ``[[stack]]``/``pool`` element) with a top-level
+``type = "ssh"`` key is not a normal ``values``/``calls`` cache: it proxies
+every operation to another machine's configured cache over SSH, via
+:class:`~fleche.remote.SshCache`.  The remote runs
+``python -m fleche remote --serve``.  The remote loads its own ``fleche.toml``, so it keeps full freedom over
+its own backend.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Key
+     - Required
+     - Meaning
+   * - ``host``
+     - yes
+     - SSH target, e.g. ``"user@host"`` or an alias from ``~/.ssh/config``.
+   * - ``cache_name``
+     - no
+     - Named cache to activate on the remote; defaults to the remote's own
+       default cache.
+   * - ``python``
+     - no
+     - Remote Python executable, default ``"python3"``.
+   * - ``ssh_options``
+     - no
+     - Extra arguments inserted between ``ssh`` and *host*, e.g. to enable
+       ``ControlMaster``/``ControlPersist`` so 2FA is only prompted once.
+   * - ``setup_commands``
+     - no
+     - Shell snippets run on the remote before the server starts (module
+       loads, activating a virtualenv, etc.).
+   * - ``workdir``
+     - no
+     - Remote directory to ``cd`` into before launching the server, so it
+       can import project-local modules.
+
+An ``ssh`` entry is typically the fallback layer of a ``[[stack]]``, with a
+local, writable layer in front (saves go to the local layer; the remote is
+read-through):
+
+.. code-block:: toml
+
+   [[shared]]                          # local layer (saves go here)
+   values.type = "cloudpickle"
+   values.root = "~/.fleche/values"
+   calls.type = "sql"
+   calls.url = "sqlite:///~/.fleche/calls.db"
+
+   [[shared]]                          # remote layer (read-through)
+   type = "ssh"
+   host = "user@bigpc.example.com"
+   cache_name = "shared"               # optional: named cache on remote
+   python = "python3"                  # optional
+   ssh_options = ["-o", "ControlMaster=auto",
+                  "-o", "ControlPath=~/.ssh/cm-%r@%h:%p",
+                  "-o", "ControlPersist=10m"]
+   setup_commands = ["module load python/3.11",
+                     "source ~/.venv/bin/activate"]    # optional
+   workdir = "~/project"               # optional: cd before launching server
+
+See :doc:`/dev/ssh_cache` for the wire protocol, security model, and
+lifecycle details (reconnecting, ``info()``, credential redaction).
 
 Full Configuration Example
 --------------------------

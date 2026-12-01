@@ -45,15 +45,16 @@ The essentials beyond that:
 
    from fleche import cache
 
-   # Cache switching — bare call is sticky (permanent); use as context manager for
-   # a temporary switch: `with cache("persistent"): ...`
-   cache("persistent")         # permanently switch the active cache by config name
-   cache("void")               # permanently turn caching off without touching code
-
    expensive.contains(1, 2)    # is this call cached?
    expensive.load(1, 2)        # fetch a result without executing (KeyError on miss)
    expensive.rerun(1, 2)       # force re-execution and overwrite the entry
    expensive.query().table()   # stored calls for this function as a pandas DataFrame
+
+   with cache("void"):         # turn caching off for this block only
+       expensive(1, 2)         # computes, stores nothing
+   # the previous cache is active again here
+
+   cache("persistent")         # without `with`, the switch sticks for the session
 
 Functions may also take and return :class:`~pathlib.Path` objects: files and
 directories are cached by **content** (not by path string), and a cache hit

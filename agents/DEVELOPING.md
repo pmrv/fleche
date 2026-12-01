@@ -1,18 +1,14 @@
 # DEVELOPING.md
 
-> **AI-agent reference.** This file is written for AI coding agents (Codex,
-> Cursor, Aider, Claude, ...) working in or against this repo, linked from
-> [AGENTS.md](../AGENTS.md) — not human-facing documentation.
+> **AI-agent reference.** This file is written for AI coding agents (Codex, Cursor, Aider, Claude, ...) working in or against this repo, linked from [AGENTS.md](../AGENTS.md) — not human-facing documentation.
 
-Developing fleche's own source: commands, conventions, module map,
-architecture internals, test layout, and the design/issue-tracker history.
-If you just want to *use* fleche as a dependency instead, see
-[USAGE.md](USAGE.md).
+Developing fleche's own source: commands, conventions, module map, architecture internals, test layout, and a map of open design work on the issue tracker.
+If you just want to *use* fleche as a dependency instead, see [USAGE.md](USAGE.md).
 
 ## Commands
 
 ```bash
-pip install -e ".[tests]"                              # install with test deps
+pip install -e ".[tests]" -e src/fleche-numpy -e src/fleche-pandas -e src/fleche-ase   # install with test deps and the sister packages
 pytest tests/                                          # all tests
 pytest tests/unit/digest/test_digest.py::test_name     # single test
 pytest -m smoke                                        # one-round-trip-per-optional-dep packaging sanity
@@ -20,27 +16,48 @@ ty check src/                                          # type check (CI: .github
 python benchmarks/run_benchmarks.py                    # benchmarks (writes benchmarks/results.csv)
 ```
 
-Python `>=3.11,<3.15`. No committed lint config; `pyproject.toml` has no
-`[tool.ruff]`/`[tool.flake8]`.
+Python `>=3.11,<3.15`.
+No committed lint config;
+`pyproject.toml` has no `[tool.ruff]`/`[tool.flake8]`.
 
-Optional dep extras: `cloudpickle`, `dill`, `sqlalchemy`, `bagofholding`,
-`ssh` (cloudpickle — **hard-required** for `SshCache`'s wire protocol, not
-optional within that feature), `executorlib`, `docs`, `tests` (the `tests`
-extra already pulls in cloudpickle/dill/sqlalchemy/bagofholding/attrs plus
-pytest/hypothesis/nbconvert/ipykernel/tabulate), `ty` (pins the `ty` type-checker version run
-in CI). `attrs` itself has no dedicated extra — it is only required to
-exercise the `attrs`-class digest/destructuring paths in tests; runtime
-support degrades gracefully when `attrs` is missing. Other optional deps
-are gated via `pyiron_snippets.import_alarm.ImportAlarm` — importing a
-backend without its extra installed raises at construction, not at module
-import.
+Optional dep extras: `numpy` / `pandas` / `ase` (each installs the matching sister package from PyPI;
+CI installs the `src/` checkouts editable instead),
+`cloudpickle`,
+`dill`,
+`sqlalchemy`,
+`bagofholding`,
+`ssh` (cloudpickle — **hard-required** for `SshCache`'s wire protocol, not optional within that feature),
+`executorlib`,
+`docs`,
+`tests` (the `tests` extra already pulls in numpy and pandas themselves — not the sister packages — plus cloudpickle/dill/sqlalchemy/bagofholding/attrs and pytest/hypothesis/nbconvert/ipykernel/tabulate),
+`ty` (pins the `ty` type-checker version run in CI).
+`attrs` itself has no dedicated extra — it is only required to exercise the `attrs`-class digest/destructuring paths in tests;
+runtime support degrades gracefully when `attrs` is missing.
+Other optional deps are gated via `pyiron_snippets.import_alarm.ImportAlarm` — importing a backend without its extra installed raises at construction, not at module import.
+pandas is imported lazily, inside `query._require_pandas()` (still through `ImportAlarm`), because `table()` is its only user and it took a third of `import fleche`;
+SQLAlchemy is lazy the same way — `fleche.storage` resolves `Sql` and its `sql` module through a module-level `__getattr__` on first access;
+`tests/unit/test_lazy_imports.py` checks that `import fleche` leaves pandas, sqlalchemy and `fleche.storage.sql` unimported.
 
 ## Conventions
 
-- **Conventional Commits** are required (`feat:`/`fix:`/`docs:`/`test:`/`chore:`/`refactor:`, `!` or `BREAKING CHANGE:` for breaks). Release-please derives version bumps and changelog from `main`'s commit history — non-conforming messages are ignored by the release tooling. See [Commit messages](#commit-messages) below.
+- **Conventional Commits** are required (`feat:`/`fix:`/`docs:`/`test:`/`chore:`/`refactor:`, `!` or `BREAKING CHANGE:` for breaks).
+  Release-please derives version bumps and changelog from `main`'s commit history — non-conforming messages are ignored by the release tooling.
+  See [Commit messages](#commit-messages) below.
 - Running inside a GitHub Action, **attribute commits to `claude[bot]`** (see [Commit attribution](#commit-attribution) below) so they aren't tagged to the workflow's PAT identity.
-- If a task spans a separate issue/PR, keep the detailed response there; only post a quick link back to the original.
-- Fail early when a dependency is missing; report the error rather than working around it.
+- If a task spans a separate issue/PR, keep the detailed response there;
+  only post a quick link back to the original.
+- Fail early when a dependency is missing;
+  report the error rather than working around it.
+- **One sentence per line** in `AGENTS.md` and `agents/*.md` (semantic line breaks).
+  Start every sentence, and every `;`-separated clause, on its own line;
+  break long `` `a`, `b`, `c` `` enumerations before each item.
+  Never hard-wrap at a fixed column, and never join sentences back into one long line.
+  Continuation lines of a list item are indented to the item's text.
+  Markdown renders the lines as one paragraph, but a diff then touches only the sentences that changed, so concurrent PRs editing these files merge without conflicts.
+  Keep tables to short cells;
+  anything longer than a phrase belongs in a list.
+  Run `python .github/workflows/reflow_agent_docs.py` after editing to apply this (`--check` only reports, exiting 1 if a file needs reflowing);
+  it changes line breaks only, never words.
 
 ## Where to look
 
@@ -60,348 +77,389 @@ import.
 
 ---
 
-## Quick Reference
+## Module map
 
-This section is internals-level detail for developing fleche itself. If you
-just want to *use* the library (decorator, config, backends), see
-[USAGE.md](USAGE.md) instead.
+**Pipeline:** `wrapper.py` (decorator) → `call.py` (key building) → `digest.py` (hashing) → `caches.py` (cache objects) → `storage/` (backends).
 
-**What:** Persistent function cache (`@fleche()` decorator) — like `lru_cache` but survives restarts. SHA256 content-based keys, pluggable backends.
+**Public API (`fleche.__init__`):** `__version__`, `fleche`, `cache`, `meta`, `tags`, `project`, `BoundWrapper`, `Ignored`, `Required`, `D`, `wrap_executor`.
+`SshCache` is not exported — reach it via `type="ssh"` config or `fleche.remote`.
+`D(value)` passes non-empty hex strings (≤64 chars) through verbatim as lookup keys and digests anything else;
+`Digest` arguments to a wrapped function are expanded back to their value before hashing.
 
-**Entry points:** `wrapper.py` (decorator) → `call.py` (key building) → `digest.py` (hashing) → `caches.py` (cache objects) → `storage/` (backends).
+**Sister packages:** `src/` holds more than `fleche` — `src/fleche-numpy/` (`fleche_numpy`),
+`src/fleche-pandas/` (`fleche_pandas`) and `src/fleche-ase/` (`fleche_ase`) are separate distributions, each with its own `pyproject.toml`, static version,
+`CHANGELOG.md` and release, registering digest hooks through the `fleche`/`digest` entry point (and destructurers through `fleche`/`destructure`).
+They share fleche's single test suite under `tests/`, which expects all of them installed.
+They may import `fleche.hashing`, `fleche.digest`'s public names and, to write a destructurer, `fleche.storage.destructuring.Digested`, nothing else from fleche;
+`fleche_pandas` builds on `fleche_numpy.timedelta64_length`, and `fleche_ase` digests `Atoms.arrays`, so both depend on `fleche-numpy`.
+fleche-ase came from its own repository (pmrv/fleche-ase) with its history, after its 0.3.0 release.
+fleche itself never imports them, and the root sdist prunes them (`MANIFEST.in`).
+Versions and tags: fleche tags bare versions (`0.23.1`) from setuptools-scm, whose `describe_command` matches `[0-9]*` only;
+development checkouts version as the next minor (`release-branch-semver`, e.g. `0.24.0.devN`), so a sister package can require an unreleased fleche as `fleche >= 0.24.0.dev0`.
+Sister packages started at 1.0.0, tag `<name>-<version>`, and release-please (`release-type: python`) bumps the `version` in their `pyproject.toml`.
+Each package gets its own release PR (`separate-pull-requests`), so each is cut whenever its PR is merged, independently of the others;
+a `Release-As: x.y.z` footer on a commit touching a package forces its next version.
+Commits touching only `src/fleche-<x>/` release only that package (`exclude-paths` on the root package), so scope such commits by package, e.g. `fix(fleche-numpy): ...`.
+`release-please.yml` publishes every path in `paths_released`;
+fleche publishes from the `pypi` environment and each sister package from `pypi-<name>`, because PyPI allows only one pending trusted publisher per repository, workflow and environment;
+each PyPI project needs a trusted publisher for `release-please.yml` and its environment (and one for `pypi-publish.yml`, the manual fallback, if that is used).
+CI installs fleche and every `src/fleche-*` package editable through the composite action `.github/actions/install-fleche`, after a checkout with full history (`fetch-depth: 0`) so the editable fleche gets a real version and satisfies the sisters' `fleche >=` floor.
+Adding another sister package touches the same spots: `src/fleche-<x>/`,
+`release-please-config.json` (and the root's `exclude-paths`),
+`MANIFEST.in`, the root `[project.optional-dependencies]`,
+`_SISTER_PACKAGES` in `digest.py` if a built-in arm would accept its types, and a conda-forge feedstock.
 
-**Active cache:** `ContextVar` in `state.py`, with **no default** — read it through `state.get_cache()`, which on `LookupError` falls back to `config.load_cache_config()` memoised in the module-level `_DEFAULTS` dict (same shape for metadata: `state.get_metadata()` → `config.load_default_metadata()`). Resolution is therefore **lazy**: importing `fleche` doesn't touch the config files, and clearing `_DEFAULTS` makes the next access re-read them (that's how the config tests pick up a patched `XDG_CONFIG_HOME`). `cache(c)` sets it and returns a sticky context manager — enter/exit as `with` to restore, or discard the return value to keep the change. `cache()` with no args returns the current cache. `cache(name_or_obj, stack=True)` builds a `CacheStack` with the new cache at `stack[0]` (the primary save/load target) and the previous active cache as fallback. Config auto-loads by walking from the CWD up to `$HOME` (inclusive, stopping there or at the filesystem root), collecting every `fleche.toml` along the way and shallow-merging them top-level (closer overrides farther); `$XDG_CONFIG_HOME/fleche/cache.toml` is appended as the lowest-priority fallback (falling back to `~/.config/fleche/cache.toml` when `XDG_CONFIG_HOME` is unset or empty, per the XDG spec). A `[default] root = true` on a `fleche.toml` halts the walk at that file — files farther up the tree and the XDG fallback are excluded, closer files still merge on top (ESLint-style; PR #719, `_is_root_config` guard treats `[default]` as a source only when it is a table). Falls back to a `Cache(ValueMemory, CallMemory)` when no file is found. The special names `cache("memory")` / `cache("void")` bypass the config file entirely; `cache("default")` and `cache()` (no arg) resolve to the configured default cache. Resolved caches are interned in `_live_caches` (`dict[str | None, BaseCache]`) keyed by the requested name — the default is *also* interned under `None` — so the same name always returns the same instance (and an `SshCache`/file backend isn't re-spawned/re-opened on each lookup).
+**Backends (config `type` strings):** `"memory"`, `"void"`, `"pickle"` / `"cloudpickle"` / `"dill"`, `"bagofholding_hdf"`, `"sql"` (**calls only**), `"ssh"` (whole-cache forwarding).
+Values and calls are stored separately so call records are queryable without deserializing heavy values.
 
-**Public API (`fleche.__init__`):** `__version__`, `fleche`, `cache`, `meta`, `tags`, `project`, `BoundWrapper`, `Ignored`, `Required`, `D`, `wrap_executor`. (Build a `BaseCache` from a config dict/list via the `BaseCache.from_config` classmethod — a thin wrapper over `config.cache_from_config`; pass the result to `cache(...)` to activate it.) (`SshCache` is *not* here — reach it via `type="ssh"` config or `from fleche.remote import SshCache`.) `D(value)` returns a `Digest`: non-empty hex strings (≤64 chars, hex-only) pass through verbatim so they can be used as lookup keys; anything else (including the empty string) is digested. `Digest` args to a wrapped function are auto-expanded (loaded back to their value) by the cache before hashing.
+### Core modules
 
-**Backends (config `type` strings):** `"memory"`, `"void"`, `"pickle"` / `"cloudpickle"` / `"dill"` (filesystem with chosen serializer), `"bagofholding_hdf"` (HDF5), `"sql"` (SQLAlchemy, **calls only**), `"ssh"` (whole-cache remote forwarding via `SshCache` — see `remote.py`). Values and calls are stored separately so call records are queryable without deserializing heavy values.
+- `state.py` — the active cache is a `ContextVar` with **no default**;
+  `get_cache()`/`get_metadata()` fall back to config loaded lazily on first access and memoised in `_DEFAULTS` (clear it to force a re-read, as the config tests do).
+  `cache(c)`/`meta(...)` set immediately and return a sticky context: `with` restores, discarding keeps the change.
+  `cache(x, stack=True)` puts `x` in front of the current cache as a `CacheStack`.
+  `BoundWrapper` pins cache + metadata at `.bind()` time and re-installs them around each call (metadata reset before cache);
+  it is how calls cross pickle and executors.
+  `BoundWrapper.__reduce__` pre-serialises `func` into a standalone bytes payload — plain `pickle` by reference when importable, else cloudpickle by value (`TypeError` when cloudpickle is missing) — so a `__main__`/notebook/closure func survives a stdlib-pickle carrier such as a `spawn`-context `ProcessPoolExecutor`, which hardcodes `pickle`.
+- `wrapper.py` — the decorator and its helpers (`.call/.digest/.load/.contains/.query/.rerun/.bind`, mirrored on `.fleche.*`), registered via `_PRE_WRAPPER_SPECS`/`_POST_WRAPPER_SPECS`.
+  Two-phase save: `cache.prepare(call)` seals the key *before* the body runs, so an argument-mutating body cannot leak into it.
+  Any prepare failure runs the call uncached;
+  a body exception, `None` result, failing `Future` or `RefreshingCache` evict calls `abandon()`;
+  success calls `commit()` (for futures, from `add_done_callback`).
+  `wrapper.__digest__ = partial(digest, func)` keeps decoration digest-transparent;
+  without it every wrapper would digest as fleche's own closure.
+  `_in_flight_lock` is a `_PicklableLock` so the closure survives cloudpickle-by-value.
+- `call.py` — `Call` → `DigestedCall` (storage form, `Digest` keys;
+  `result is None` means admitted by `prepare` but not committed) → `LazyCall` (deferred deserialisation), and back.
+  `PreparedCall` is the two-phase middle state: a context manager that auto-abandons, never hashed or sent over the wire.
+  `QueryCall` matches wildcards and ignores `code_digest` unless set.
+  `Call`, `DigestedCall` and `LazyCall` must digest identically when their fields agree.
+  `FunctionProfile.of(func)` gathers all static per-function metadata;
+  for an unimportable module, `version` falls back to the function's own `__version__`, not `None`.
+- `digest.py` — `digest()` is the single public entry point;
+  on `Indigestible` it loads entry points and retries once.
+  Precedence: `add_hook` hooks, then a class-level `__digest__` (before the built-in `match` arms so dict/list subclasses can override;
+  negatives cached in `_TYPES_WITHOUT_DIGEST`), then entry-point hooks (third-party types, numpy and pandas included), then `_SISTER_PACKAGES`, then the `_digest_bytes` match.
+  Entry-point hooks sit below `__digest__` because they load lazily: above it, a subclass's digest would flip the first time some other value loaded them.
+  They are sorted subclass-first (stable, by MRO length), so which plugin wins for a subclass does not depend on distribution discovery order.
+  Both hook collections are tuples, replaced whole by `_set_hooks()` (which `add_hook` and `load_entry_points` call, and tests use to reset them), so `get_hooks()` returns a stable tuple and reading the hooks never copies;
+  `_set_hooks()` also clears `_TYPES_WITHOUT_DIGEST`, which caches the types with neither `__digest__` nor an entry-point hook, so plain values skip both checks.
+  `_SISTER_PACKAGES` refuses, as `Indigestible`, the numpy and pandas types no hook took (the warnings in `wrapper.py` and `call.py` name the package to install, via `_install_hint`), matched by top-level module and class name along the MRO so fleche never imports numpy or pandas;
+  the built-in arms would accept them (an ndarray is `Iterable`, `np.timedelta64` an `Integral`), and the `Indigestible` is what makes `digest()` load the entry points.
+  A `datetime.timedelta` digests its exact length in microseconds, not the old `total_seconds()` float, which merged unequal values past about 285 years.
+  Built-in `type` objects digest by name, user classes are `Indigestible` as values;
+  dataclass and `attrs` instances share one flat field-dict layout.
+  Functions digest code plus captured cells and defaults, so closures from one factory differ (a function with neither digests as its code object);
+  cycles fold a relative-depth marker, the `__class__` cell is named via `digest_class`, and `__digest__` is honoured per instance.
+  `CO_NESTED` is part of the code, so un-nesting a helper changes its key (`test_nesting_changes_a_function_digest`).
+- Digest arm modules (`_numbers`, and `fleche_numpy`/`fleche_pandas` in the sister packages) are kept out of `digest.py` and take `_digest_bytes` as an argument to avoid import cycles;
+  the sister packages' hooks pass `digest(v).encode()`, which is the same bytes.
+  `hashing.py` is the only home of the hash primitive they share (patch `hashing.hashlib` to swap it everywhere);
+  the hex encoding lives only there and in `digest.py`.
+  `_numbers.py` walks `NUMBER_TREE`: non-NaN numbers digest equal iff they hold the same exact value (numpy's `==` is not the reference), converters must refuse inexact conversions themselves, NaNs digest by their float/complex bits, and `int` subclasses keep their own type name while `float` subclasses downcast.
+  The tree is also drawn in a code comment and in `docs/digests/digest_equivalence.rst` — update both by hand.
+  Equal values of different numeric types share one stored value, and the first save fixes the return type — intended.
+  `fleche_numpy` digests dtype + shape + bytes, except structured dtypes (per field;
+  padding is uninitialised) and object dtypes (per element).
+  Timedeltas stay apart per library (`datetime.timedelta`, `pd.Timedelta` and `np.timedelta64` of one length are three digests, by maintainer decision), each by its exact length.
+  A fixed-unit `np.timedelta64` digests its length in attoseconds (numpy's finest unit, as a Python int), so the unit never matters and numpy's int64 cross-unit `==`, which can wrap, is not the reference;
+  `Y`/`M` digest as months, the generic unit as its bare count (numpy's `5 == 5 s == 5 ms` is not transitive), and NaT as one constant.
+  `fleche_pandas` folds name/dtype/index in by hand (`hash_pandas_object` ignores them) and digests non-string object columns element-wise with fleche's own hash (pandas would `str()` them).
+  A `pd.Timedelta` digests its exact length in nanoseconds through `to_timedelta64()`, not `.value`, which overflows beyond int64 ns;
+  `pd.NaT` is a `datetime.datetime` subclass and keeps its datetime-arm digest.
+  `_attrs.py` is import-safe without `attrs`.
+- `caches.py` — every `BaseCache` has `prepare(call) → PreparedCall` and `save(PreparedCall | Call)`.
+  `Cache.prepare` stashes argument values at once, and `save` only resolves the result;
+  `CacheWrapper.prepare` delegates and rebinds `PreparedCall.cache = self` so wrapper policy governs the commit;
+  read-only caches admit digest-only and reject at `save`.
+  Between `prepare` and `commit` the stashed values are referenced by no record, so `Cache.gc` seeds its reachable set from `call.in_flight_digests()`, a per-process registry of live `PreparedCall`s.
+  `gc` lists candidates, then reads the registry, then the records;
+  `commit` deregisters only after the record is filed, so a call committing mid-sweep is seen by one read or the other — keep that order.
+  Wrappers are `CacheWrapper` (forwards everything) plus behaviour mixins;
+  `ReadOnlyMixin` is field-free and base-free, goes **first** in the bases, and is the marker `remote._is_read_only` checks.
+  `FilteringMixin` filters `load`/`_query` by a predicate;
+  `FilteredCache(ReadOnlyMixin, FilteringMixin)` is its read-only combination.
+  `_MultiCache` owns fan-out via `_first_hit`/`_collect`/`_foreach` — write new multi-cache methods over these.
+  `CacheStack` writes to `stack[0]` (the "lowest"), back-fills read hits into it, and cannot nest;
+  `CachePool` is read-only, first-hit-wins, and never back-fills.
+  Per-key locking: `_transfer_one` holds `_operation_context(key)` across `contains`→`save`;
+  `CacheWrapper` forwards `_operation_context` and `CacheStack` really locks only `stack[0]` (the rest enter with `Intent.READ`), so wrapped targets lock their real cache;
+  `redigest` holds old- and new-key locks;
+  `CacheStack.load` serialises back-fill.
+  Never mix call and value keys in one `Cache.shrink`.
+  `redigest` has no rollback, by design;
+  `gc` is mark-and-sweep, following sub-references when the value storage satisfies `HasChildDigests`.
+  `SizeLimitedMixin` scans every call at init (#920) and evicts at random — override `_pick_eviction_target`.
+- `query.py` — `QueryIterator.calls` is a zero-arg factory, so an iterator is re-iterable and reflects current cache state.
+  `.table()` shrinks keys to unambiguous prefixes by default (`shrink_keys=False` on big caches) and prefixes clashing argument names with `a_`.
+  `latest`/`oldest` need `Runtime` metadata: `ValueError` if no match carries it, `IndexError` if nothing matches.
+  `sorted()` requires a key — `LazyCall` has no ordering, so a keyless sort could only raise.
+- `metadata.py` — `@configurable` registers a `MetaData` class in `CONFIGURABLE` under its PascalCase name (what TOML uses) and sets `name` to the lowercase name;
+  `Tags` needs constructor args, so it is not configurable.
+  Static schemas live in `_keys: ClassVar`, which a test checks against `pre`/`post` output.
+  `Runtime.cputime`/`systime` include child processes and are omitted (not `None`) where `resource` is missing.
+- `config.py` — loading and round-tripping, see [Config](#config).
+  Named caches are interned in `_live_caches` (the default also under `None`), so a name always returns one instance and SSH/file backends aren't reopened.
+  `redact_config` returns a copy of a `cache_to_config` result without credentials (`SENSITIVE_CONFIG_KEYS`, URL passwords);
+  a backend whose config carries a new credential key adds it to that set.
+- `security.py` — `SignedBytes` HMAC is hex-encoded so it never contains the pickle STOP byte, which is how `loads` finds the signature.
+  Only pickle-family backends sign;
+  the first key signs and all keys verify.
+  `pickle_file._from_file` maps `SignatureMismatch` (well-formed signature no held key verifies) to `UnverifiedEntry` and any other `SignatureError` (malformed) to `CorruptEntry` — both read as a miss, but only the latter is evicted.
+- `executor.py` — `wrap_executor` patches `.submit`: cached calls return a completed `Future`, and every other callable is `BoundWrapper`-bound so nested fleche calls see the active cache.
+- `__main__.py` — `python -m fleche remote --serve`, routed here rather than `python -m fleche.remote` so `runpy` doesn't import `remote.py` twice.
+- `remote.py` — `SshCache` forwards every cache op over one persistent SSH subprocess with length-prefixed **cloudpickle** frames.
+  The `info` handshake warns on version skew and caches `read_only`;
+  `info()` output is redacted (secret keys, URL passwords) with `config.redact_config` because it is ordinary user-visible data.
+  Server `_REMOTE_METHODS` and client `_CLIENT_METHODS` change together (#737).
+  `prepare` ships the `Call` and gets back the sealed `DigestedCall`;
+  `save(prepared)` is two RPCs, and a failure between them leaves a `gc`-able orphan.
+  `Path` arguments ship as strings, not content (#829).
 
-**Key files:**
-| File | Role |
-|------|------|
-| `wrapper.py` | `@fleche()` decorator; re-exports `Ignored`/`Required` from `call.py`; `process_ignore_required_args` merges explicit `ignore=`/`require=` args into a `FunctionProfile` via `dataclasses.replace`; attaches `.call/.digest/.load/.contains/.query/.rerun/.bind` helpers (also mirrored on `.fleche.*`). `.bind(*args, **kwargs)` returns a `BoundWrapper`; when given args/kwargs it wraps the function in `functools.partial(...)` first, so the bound callable is a zero-arg closure with cache+metadata frozen. Helper construction is data-driven via `_PRE_WRAPPER_SPECS`/`_POST_WRAPPER_SPECS` module-level lists of `_HelperSpec` — add an entry there to register a new helper. **Two-phase save integration** (PR #793): after `pre` metadata runs, the wrapper calls `cache.prepare(call)` to seal the record's identity, then executes the body — a `Rejected` at prepare falls back to a warning + uncached execute, any other prepare-time exception (storage fault, lost connection) also degrades to uncached, and a `BaseException` from the body triggers `prepared.abandon()` before re-raising. On success `prepared.commit(result, metadata)` files the record; a `None` result, an executor future that raises, or a `RefreshingCache` evict all also `abandon()`. `Future` results still deliver via `add_done_callback`, so the abandon call happens in the callback if the future itself explodes. |
-| `digest.py` | `Digest(str)` (with `.expand`/`.shrink`); `digest()` (SHA256 hex); `Hook`, `add_hook`, `get_hooks`, `load_entry_points`; `Indigestible`; `DIGEST_LENGTH=64`. Built-in types are inline `match` cases in `_digest_bytes`, ordered roughly hot-path first: `int` (`bool ⊂ int`) → `Digest` (returns `value.encode()` so `digest(Digest("abc")) == "abc"`) → `str` → `None` → `Number` (`float`, `complex`, `Decimal`, `Fraction`, plus `np.integer`/`np.floating` which satisfy `numbers.Number` automatically; routed through `hash(value)` then recursed as int) → `bytes` → `np.ndarray` (dtype + shape + `tobytes`) → `np.bool_` (delegates to `digest(bool(value))`, because `np.bool_ ∉ Number` since numpy 1.20) → `pd.DataFrame` / `pd.Series` / `pd.Index` (must precede `Iterable` — DataFrame iterates over column names only, so the `Iterable` arm collides any two DataFrames with the same columns regardless of values; DataFrame folds in columns + per-column dtype + index, Series folds in name + dtype + index, Index folds in name + dtype; values are mixed via `pd.util.hash_pandas_object(...).values.tobytes()` — `index=False` on the DataFrame/Series arms (the Index arm passes no kwarg since Index has no index) because `hash_pandas_object` only mixes per-element value bytes and ignores name/dtype/index metadata, so we hand-roll those. PR #675 silently changed pandas digests with no `hash_version` bump.) → `types.FunctionType` / `CodeType` → `datetime.{timezone,timedelta,datetime,date,time}` → `staticmethod` / `classmethod` / `property` → built-in `type` objects (qualified-name digest of `int`/`str`/…, restricted to `value.__module__ == 'builtins'`; user-defined classes still raise `Indigestible` — PR #651 closed #469) → `dataclasses` and `attrs` instances (flat field-dict, so the two layouts hash identically; both arms guard `not isinstance(value, type)` so a dataclass *class* falls through to `Indigestible` rather than crashing on missing field defaults) → `types.ModuleType` (digests `__all__` if defined else `dir()`) → `Mapping` → `Iterable`. User types opt in by defining `__digest__` on the class — checked before the built-in cases so dict/list subclasses can override (negative answers are cached in `_TYPES_WITHOUT_DIGEST` so the hot path is one set lookup). The `Hook` registry (`add_hook`) and entry-point plugin loading (`[project.entry-points."fleche"]`, key `digest`) are for *third-party* types you can't modify; the hot path skips `get_hooks()` entirely when both registries are empty. `digest()` calls `load_entry_points()` on every `Indigestible` and retries once before re-raising. NaN floats are packed via `struct.pack` (sign-preserving) instead of going through `hash()`; complex NaNs use `<dd`. |
-| `_attrs.py` | Internal `is_attrs_instance` / `field_items` helpers gating optional `attrs` support; safe to import without `attrs` installed. |
-| `call.py` | `Call` dataclass (`from_call`, `to_lookup_key`, `.stash(values)→DigestedCall` writes args+result to value storage / `.digest()→DigestedCall` digests without saving); `DigestedCall` (storage representation: arguments and result are `Digest` keys; `result` is `Digest \| None` — `None` marks a record whose result is still pending, i.e. an admission by `Cache.prepare` that has not yet been committed; `.fetch(cache)→LazyCall`); `LazyCall` (private `_arguments`/`_result`, deferred deser via `_cache`; `LazyArguments` Mapping resolves digests on access; `.fetch()→Call` materialises every value into a plain `Call`; `.detach()→DigestedCall` is the cache-stripping inverse of `DigestedCall.fetch`, used by `remote._strip_cache` to put a call back on the wire — added in PR #599); `PreparedCall` (PR #793 — the two-phase-save middle state: a `DigestedCall` whose arguments were stashed by `Cache.prepare` and whose result is still awaited; `.commit(result, metadata=None)` calls the injected cache's `save(self)` to file the record, `.abandon()` releases without filing (the argument values become content-addressed orphans for the next `gc` sweep — issue #826 tracks fixing this), `.resolve(values)` is the shared save-side ending that stores the pending result into a value storage and returns the final `DigestedCall`. Doubles as a sync context manager (leaving the block without commit auto-abandons). Not hashable and never crosses the wire — `SshCache.save` unpacks it into a `save_value` + `save(digested)` pair.); `QueryCall` (wildcard match via `matches`, built via `partial=True` binding; ignores the profile's `code_digest` by default — set explicitly to filter on it; no `__digest__`); `bind()` wrapper over `inspect.Signature.bind[_partial]`; `AnyCall = Call \| LazyCall`. `Call`, `DigestedCall`, and `LazyCall` digest identically when their fields agree. `Ignored`/`Required` marker classes live here (re-exported via `wrapper.py` for the public API). All static per-function metadata (signature, qualname, module, version, `code_digest`, ignored/required arg sets) is consolidated in the frozen `FunctionProfile` dataclass; `FunctionProfile.of(func)` performs every introspection step; `_profile` is a single `lru_cache(maxsize=1000)` backing `_get_profile()`, which falls back to `_profile.__wrapped__` for unhashable callables (the `TypeError` from `lru_cache`). |
-| `caches.py` | `BaseCache`, `Cache`, `CacheStack`, `CachePool`, `ReadOnlyCache`, `FilteredCache`, `RefreshingCache`, `SizeLimitedMixin`/`SizeLimitedCache`; `Rejected` exception. **Two-phase save protocol** (PR #793) — every `BaseCache` exposes `prepare(call: Call) → PreparedCall` alongside `save(call: PreparedCall \| Call) → str`; `save` still accepts a plain `Call` for the one-shot path (values stashed on the spot, e.g. `Cache.redigest` re-saving already-fetched calls), while `prepare` seals the record's lookup key *before* the function body runs so an argument-mutating body cannot leak its post-mutation state into the recorded key. Overrides: `Cache.prepare` returns `PreparedCall(digested=call.stash(self.values), cache=self)` — the values ride into `self.values` immediately, then `Cache.save` on a `PreparedCall` calls `.resolve(self.values)` to store the pending result (never re-stashes the arguments); `CacheStack.prepare` delegates to `stack[0].prepare` (writes always land on `stack[0]`); `CacheWrapper.prepare` delegates to the inner cache and rebinds the resulting `PreparedCall.cache = self` (so wrapper policy — read-only, filtering, size limits — still governs the eventual commit); `ReadOnlyMixin.prepare` returns a digest-only admission (nothing stashed) so the body runs uncached and the commit `Rejected`s at `save`; the base `BaseCache.prepare` is the same digest-only admission for caches that lack their own value storage. Wrapper-cache scaffolding: `CacheWrapper` (forwarding base — every `BaseCache` method delegates to `self.cache`) plus behaviour mixins `ReadOnlyMixin` and `FilteringMixin` (filters `load`/`_query` by a predicate); `ReadOnlyCache(ReadOnlyMixin, CacheWrapper)`, `FilteredCache(ReadOnlyMixin, FilteringMixin)`, `RefreshingCache(CacheWrapper)` overriding `load`/`contains` to always miss — extend by mixing these the same way. **`ReadOnlyMixin`** is a **field-free, base-free** behaviour mixin (turns `save`/`evict` into `Rejected`; never touches `self.cache`) so it composes onto *either* a single-cache wrapper *or* the multi-cache `CachePool` — place it **first** in the bases so its `save`/`evict` win over the forwarding/aggregating impl. It is also the marker `remote._is_read_only` keys on (`isinstance(cache, ReadOnlyMixin)`), so every cache mixing it in — including `CachePool` — is recognised as read-only by the SSH layer. **Multi-cache fan-out** is shared via `_MultiCache(BaseCache)` — an abstract base exposing the members through an abstract `_members` property and owning the read fan-out (`contains`=any, `load_value`/`expand` via the three helpers, `_shrink` per-member batched loop, `_query` union-dedupe) plus the helpers `_first_hit`/`_collect`/`_foreach`. `CacheStack(PerKeyLockMixin, _MultiCache)` and `CachePool(ReadOnlyMixin, _MultiCache)` both subclass it. `CachePool(ReadOnlyMixin, _MultiCache)` is a **read-only, unordered collection** (`caches: tuple[BaseCache, ...]`): read-only-ness is inherited from `ReadOnlyMixin` (so `save`/`evict` raise `Rejected` *and* the SSH layer's `_is_read_only` recognises it — not hand-rolled), `load`/`load_value` are first-hit-wins, and — unlike `CacheStack` — `load` never back-fills, so members are never mutated by a read. Member order only decides which copy a `load` collision returns. Built via `cache_from_config` from a dict with a `pool` key (array-of-tables), round-tripped by `cache_to_config` to `{"pool": [...]}`. On `BaseCache`: `transfer(other, pop=False, overwrite=False)` is now a one-liner over `self.query().transfer(...)` (PR #598/#592 — pinning the `_cache is source` invariant in `tests/regression/test_issue_592.py`; the conflict-skip-unless-`overwrite` policy and "only evict on `pop` when actually transferred" live on `QueryIterator.transfer` now, with a unified warning on the `fleche.query` logger), `_transfer_one(c, *, overwrite=False) → bool` (the atomic check-then-save behind `transfer`: holds `self._operation_context(key)` across `contains`→`save`, fixing the #452 TOCTOU; returns `True` if written, `False` if skipped on conflict, so `QueryIterator.transfer` can warn on its own `fleche.query` logger; fetches the call only on the write path so a skip pays no deser; never `shrink`s — internal callers must not, it's a user-only convenience, so the skip warning logs the full lookup key). The lock is honest for wrapper/stack targets because `CacheWrapper` **forwards** `_operation_context` to its wrapped cache and `CacheStack` overrides it to lock `stack[0]` (the write target) with the real intent while entering every other member with the no-op `Intent.READ` — so wrapper/stack targets lock their *real* inner `Cache` instead of inheriting the no-op cache-layer context, and `contains`/`save` still route through `self` so read-only/filtering overrides are preserved. `readonly`, `push`, `filter`, `table`, `query(template_or_None, **kwargs)` (template *or* kwargs, not both; the iterator wraps `_query` in a try/except so an `Indigestible` template arg logs a warning and yields nothing rather than propagating). On `Cache` only: `redigest` (re-saves any call whose `to_lookup_key()` no longer matches its stored key — unchanged ones are left alone, unlike `CallStorage.transform`); `gc` (mark-and-sweep over call records, transitively following destructured sub-references via `DestructuringMixin.child_digests` when the value storage satisfies the `HasChildDigests` protocol, then evicts every unreachable `values` key; call records untouched). `Cache.contains` short-circuits to `self.calls.contains(key)` (no value deser); `BaseCache.contains` falls back to `load`+`KeyError`. **Shrink** (PR #600) is now a Template Method: `BaseCache.shrink(*keys) → Digest \| tuple[Digest, ...]` is concrete on the base and owns the empty-keys guard plus the single/tuple unwrap; subclasses implement only the abstract `_shrink(*keys) → tuple[Digest, ...]`. The empty-keys guard and unwrap are shared with `KeyManagement.shrink` (storage layer) via the module-level `storage.base._apply_shrink(shrink_many, keys)` helper (closes #662) — each layer keeps its own `shrink()` docstring and its own `_shrink` batching strategy; only the boilerplate around calling it is deduplicated. `Cache._shrink` partitions keys by which sub-storage `contains` each (call vs value) and hands each partition to that sub-storage's batched `shrink` once — no `_combine_shrink` (mixing call+value keys in one call is undefined). `CacheStack._shrink` runs a per-layer batched loop and aggregates per key via `_combine_shrink` (longest/safest prefix). `CacheWrapper._shrink` forwards to `self.cache.shrink`. `Cache.expand` aggregates `(self.calls, self.values)` via `storage.base._resolve_prefix(key, results, dedupe=True)` (raises `AmbiguousDigestError` when sub-storages disagree); `CacheStack.expand` aggregates over the stack the same way. `CacheStack` saves to `stack[0]` (the codebase calls this the "lowest"; `stack[i>0]` are "higher"); `load`/`_query` iterate `stack[0]→stack[-1]`, `load` back-fills any hit on `stack[i>0]` into `stack[0]`, `_query` dedupes by `to_lookup_key()`. `push(c)` inserts at `stack[0]`. Cannot nest (`__post_init__` rejects `CacheStack` members). Fan-out across the stack is consolidated in three private helpers — `_first_hit` (first-non-`KeyError` wins; used by `load_value`), `_collect` (gather non-misses; used by `expand`; `_shrink` runs its own per-layer batched loop), `_foreach` (best-effort over every cache, swallows `(Rejected, KeyError)`; used by `evict`) — new multi-cache methods should be expressed as a one-liner over whichever helper fits rather than re-writing the traversal. `SizeLimitedMixin.__post_init__` populates its `_keys` set by running a full wildcard query — opening a `SizeLimitedCache` over a large existing cache pays O(N) up front. Default eviction is uniform random via `_pick_eviction_target(list[str])`; override that single method to plug in LRU/LFU/etc. |
-| `state.py` | `cache()`, `meta()`, `tags()`, `project()`; `_lazy_default(var, key, loader)` — the shared try-the-`ContextVar`, else-memoise-`loader()`-into-`_DEFAULTS` fallback behind `get_cache()`/`get_metadata()` (PR #858); `_StickyContext` (backport of Py3.14 Token CM) plus the two shared primitives that drive it — `_sticky_set(var, value)` (set immediately, return a `_StickyContext` that restores on `__exit__` and stays active when discarded — used by `cache()` and `meta()`) and `_hard_set(pairs)` (@contextmanager that sets every `(var, value)` on entry and resets them in *reverse order* on exit whether by return or exception — used by `BoundWrapper.__call__` so metadata resets before cache); `BoundWrapper` (frozen dataclass that pins the active cache + metadata tuple at `.bind()` time and re-installs them around every call — used for shipping fleche calls through pickle / executors). |
-| `query.py` | `QueryIterator` over `LazyCall`. Chainable (return new `QueryIterator`s): `take/skip/filter/unique/sorted`. Terminal: `only/any/count/empty/latest/oldest/evict` (consume); `transfer(target, pop=False, overwrite=False)` replays the filtered subset into another cache (mirrors `BaseCache.transfer` but post-filter, PR #566; per key it delegates the atomic check-then-save to `target._transfer_one(c, overwrite=...)` — the target holds its own per-key context across `contains`→`save`, fixing the #452 TOCTOU for plain *and* wrapper/stack targets, pinned in `tests/regression/test_issue_452.py`; `_transfer_one` returns a bool (`False` on conflict-skip) so this layer logs the skip warning (with the full lookup key — internal callers never `shrink`) on the `fleche.query` logger, and only public cache methods are touched here — no private-hook reach-in); `groupby` → `dict[Any, QueryIterator]`; `table` → pandas DataFrame; `results()` → plain `Iterator[Any]`. `QueryIterator.calls` is a *factory* (zero-arg callable returning a fresh iterable) so the iterator is re-iterable — every `for` / `list()` / terminal call starts a new traversal and reflects current cache state. `sorted` re-sorts on each iteration. `QueryIterator` carries an optional `cache` field set by `BaseCache.query()` (falling back to `LazyCall._cache` for hand-built iterators) and propagated through chainable methods. `.table()` indexes by the lookup-key digest, **shrunk to the shortest unambiguous prefix by default** (`shrink_keys=True`, via that `cache`; pass `shrink_keys=False` to keep full 64-char digests on large caches — PR #574); it also auto-converts `timestart`/`timestop` to local tz; argument names that clash with built-in/metadata columns are prefixed `a_`. `latest`/`oldest` consult `metadata["runtime"]["timestop"]` only. `sorted`/`unique`/`groupby` accept either a callable or an argument-name string (resolved via `_resolve_key` to `c.arguments[name]`). |
-| `metadata.py` | `MetaData` ABC: `keys` is a **concrete** `@property` returning `self._keys` — subclasses with a static schema just declare `_keys: ClassVar[dict[str, type]]` once (default `{}` on the ABC), subclasses whose schema depends on instance state override the `keys` property directly (PR #763 collapsed the earlier per-class `keys` overrides for the three static built-ins). `name` is a plain class attribute, set automatically by the `@configurable` decorator (`cls.name = cls.__name__.lower()` for the per-instance namespace, plus registers the class in module-level `CONFIGURABLE: dict[str, type[MetaData]]` keyed by **PascalCase `cls.__name__`** — so TOML uses the class name verbatim). `pre(call)` / `post(pre, call)` are concrete and default to `{}`; returns must be JSON-serialisable (`JSONValue` alias). Built-ins decorated `@configurable` (selectable from TOML `metadata = [...]`): `Runtime` (timestart/timestop/walltime/cputime/systime, name=`"runtime"`), `Environment` (hostname/username/cwd/fleche_version/python_version captured in `pre`, name=`"environment"`; `fleche_version` is `"unknown"` in an editable checkout without a built `_version.py`), `Git` (root/commit/branch/dirty via `git` subprocess in `pre`; all `None` when outside a repo or `git` is missing, name=`"git"`). `Runtime`'s `cputime`/`systime` (closes #567; `peak_rss` was proposed and dropped — not recoverable without sampling during execution) sum `RUSAGE_SELF + RUSAGE_CHILDREN` via the stdlib `resource` module, so subprocess cost (e.g. shelling out to `git`) is counted; `pre` snapshots the CPU baseline under the same key names `post` reports, so `post`'s `\|=` union overwrites the baseline with the delta; both are omitted entirely (not present as `None`) on platforms without `resource` (Windows), while `timestart`/`timestop`/`walltime` are unaffected since they don't depend on it. `Tags` is **not** decorated because it needs constructor args (`tags: dict`); it sets `name="tags"` manually, overrides `keys` (schema derived from `self.tags`), and stays excluded from `CONFIGURABLE`. `config.load_default_metadata()` looks the requested string up in `CONFIGURABLE` and raises on unknown/non-configurable names (PR #603 replaced the prior if/elif chain). |
-| `config.py` | TOML loader (`load_cache_config`, `load_default_metadata`); `storage_from_config`/`storage_to_config` (thin wrappers over the `storage.base` registry — `get_storage_constructor(type, kind)` one way, the instance's own hand-written `to_config()` the other; see the `base.py` bullet under Storage layout), `cache_from_config`/`cache_to_config` (round-trippable); `_live_caches` (`dict[str | None, …]`) interns named caches plus the default under key `None`. `cache_from_config` dispatches `type="ssh"` → `SshCache` before its read_only/max_size/plain branches. `load_cache_config` routes through `cache_from_config`, so TOML honours `max_size`, `read_only`, and array-of-tables list-stack configs identically to the programmatic API. `_default_memory_cache(name, reason)` is the single fall-back/intern path for the "no config" / "not found" cases. See module docstring for full type reference and TOML examples. |
-| `security.py` | `SignedBytes` HMAC-SHA256 wrapper (hex-encoded so it never contains pickle STOP, which is how `loads` finds the signature boundary); `SignatureError`; `normalize_secret_key`/`get_secret_key`; `FLECHE_SECRET_KEY` env var (colon-separated hex) / `secret_key` config key |
-| `executor.py` | `wrap_executor(executor)` monkey-patches `.submit`: cached fleche calls skip the executor and return a pre-completed `Future`; **every** other callable is `BoundWrapper.bind`'d before submit so any nested fleche calls in a plain outer function still see the active cache/metadata (PR #722, #691) — a callable already a `BoundWrapper` submits as-is instead of double-binding (PR #724). Splits off executor-reserved kw-only params (e.g. `resources=`) from payload kwargs. Idempotent (`submit._fleche_wrapped`). |
-| `__main__.py` | `python -m fleche <command> …` argparse dispatcher. Sole subcommand today is `remote --serve [--cache NAME]`, which imports `remote._run_server` and runs the RPC server `SshCache` connects to. Deliberately routed here rather than `python -m fleche.remote` so `runpy` doesn't double-import `remote.py` (once as submodule, once as `__main__`) with duplicate class/exception objects. Extend by adding a parser branch in `_build_parser` and a dispatch arm in `_main`. |
-| `remote.py` | `SshCache(BaseCache)` (frozen dataclass): forwards every cache op to a `python -m fleche remote --serve` subprocess (note the **space** — the CLI is an argparse dispatcher in `__main__.py`) over one persistent SSH subprocess carrying length-prefixed **cloudpickle** RPC frames — one round-trip per method. `load`/`_query` rebind returned `DigestedCall`s back to `self`. Lazy connect + an `info` handshake that warns on fleche/cloudpickle version skew and caches a `read_only` flag to short-circuit `save`/`evict`. `_server_info` runs `cache_to_config(cache)` through `_redact_config` before serialising: `secret_key` values become `<redacted>` and any `url` values have their password component masked via `_redact_url_password`, so HMAC signing keys and SQL DB passwords never appear in the info handshake dict or `rpc ←` DEBUG frames (regression-pinned in `tests/unit/test_remote.py`, PR #729 covered the list-walk / nested-URL composition path). Fields: `host`, `cache_name`, `python`, `ssh_options`, `setup_commands`, `workdir`. `__all__`: `RemoteConnectionError`, `SshCache`, `serve`. Requires the `ssh` extra (cloudpickle). **Two-phase save on the wire** (PR #793): `SshCache.prepare` is one RPC that ships the whole `Call` to the server, which runs `cache.prepare(call)` and ships back only the sealed `DigestedCall` — the `PreparedCall` itself never crosses the wire (the server drops its side and the client wraps the reply in a fresh `PreparedCall(cache=self)`). Read-only remotes short-circuit locally to the base digest-only admission before dispatching, saving the round-trip. `SshCache.save(prepared)` is two RPCs: `save_value(result)` stores the pending result via the new `_save_value` server helper (routed through `cache.prepare(...).abandon()` so wrappers and stacks target the same storage their real saves use — `None` rides as an argument since storing `None` cannot fail, everything else rides in `result` position for its strict save semantics), then `save(digested)` files the sealed record. A failure between the two trips leaves the value as a content-addressed orphan for `gc` — same as any abandoned local call. Values still travel by cloudpickle, so a `Path` argument ships its path *string*, not its content — paths over `SshCache` are unsupported today (feature request #829 tracks the client-side-blob fix; PR #828 has a `RemotePathUnsupported` refusal on the `temppath` feature branch but not on `main`). |
+### Storage (`storage/`)
 
-**Storage layout (`storage/`):**
-- `base.py` — `OperationContext(ABC)` (the new root after PR #604) exposes the `_operation_context(key, *, intent=Intent.WRITE)` context-manager hook — chain via `super()._operation_context(key, intent=intent)`; the `intent: Intent` kw-only param (PR #601) is a `StrEnum` with `WRITE` (the default — takes the exclusive lock) and `READ` (a **no-op** today: the lock mixins short-circuit it and acquire nothing; reserved for a future reader-writer/shared lock, so it must never guard a read-modify-write). `CacheStack._operation_context` enters its non-`stack[0]` members with `READ`, so a transfer into a stack only really locks `stack[0]` where the write lands. `KeyManagement(OperationContext)` adds the abstract `list`/`_evict`/`_contains` plus concrete `evict`/`contains`/`expand`/`shrink`/`_normalize_key` (`expand` raises `KeyError` for prefixes shorter than 4 chars). `StorageBackend(KeyManagement)` adds `put`/`get`. Domain ABCs `ValueStorage`, `CallStorage` (the latter also exposes `transform(func=None)` — re-saves every entry through *func*; entries whose `to_lookup_key()` changes are saved under the new key and the old one is evicted, unchanged ones are re-saved idempotently. `func=None` applies the identity, which is the form to use after a hash-function change. The analogous `Cache.redigest` does its own loop because it must update `values` too). **Bridge mixins** `ValueMixin`/`CallMixin` implement `save`/`load`[/`query`] on top of `put`/`get`. Also: `SaveError`, `AmbiguousDigestError`, `_resolve_prefix` (used by both base and `Sql`). **Config dispatch** lives here too (PR #794, closes #660): `register_storage(name, kind, *, factory=None)` is a class decorator each concrete backend applies to itself where it is defined — it fills the `(name, kind) → constructor` table that `get_storage_constructor` (and hence `config.storage_from_config`) reads, and records the class in `_STORAGE_CLASSES`. Adding a backend means one decorator, not four edits in `config.py`. Pass `factory=` when construction needs an entry point other than `cls(**kwargs)` (`MemoryBackend.from_config` seeds the empty store the config omits; `PickleFileBackend.with_pickle`/`with_dill`/`with_cloudpickle` bind the serializer); one class may register under several names (only the pickle family does). The reverse direction is **not** inherited: there is deliberately no `StorageBackend.to_config`, and each concrete class writes its own dict out by hand, `type` key included — `ValuePickleFile`/`CallPickleFile` derive theirs from `self.dumps.__module__` since one class serves three names. `config.storage_to_config` guards the call with `is_registered_storage(type(s))` (an exact-class check), so a user subclass of `ValueMemory` raises rather than silently serialising as `{"type": "memory"}` and round-tripping back as the parent. `OperationContext`, `KeyManagement`, `Intent`, `StorageBackend`, `ValueStorage`/`ValueMixin`, `CallStorage`/`CallMixin` are all re-exported from `fleche.storage`.
-- `file.py` — `FileStorage` base for disk-backed backends (also re-exported from `fleche.storage` for subclassing). Lock-free since 2.1: `put` routes `_to_file` through the module-level `_atomic_write` helper (write to a dot-prefixed `uuid4` temp sibling, `Path.replace` into place — readers see the old or new complete file, never a torn one; `_to_file` must therefore write a complete file at whatever path it is given), and `get` reads directly. The previous `filelock`-based coordination littered a permanent `{key}.lock` per key on Unix (filelock never unlinks; doubles the cache's inode/quota footprint) — `lock_timeout` moved to `BagOfHoldingH5FileBackend`, the only backend still locking; `config.storage_from_config` drops the key from pickle-family configs with a `FutureWarning` so pre-2.1 configs keep loading. `list()` still filters `*.lock` (pre-2.1 litter and the locking subclass's live locks) and dot-files (in-flight temps); legacy litter in old roots is deliberately not swept by fleche itself — `find <root> -name '*.lock' -delete` once nothing pre-2.1 uses the directory. `root` is resolved (`expanduser`+`absolute`+`resolve`) in `__post_init__`. Subclasses implement `_to_file`/`_from_file`; compression and signing live in `pickle_file.py`, not here.
-- `memory.py`, `void.py`, `pickle_file.py` (+`PickleFileBackend.with_pickle`/`with_cloudpickle`/`with_dill`; `compress_all`/`decompress_all` migration helpers; gzip auto-detected by `\x1f\x8b` magic on read), `bagofholding_file.py` (keeps cross-process `filelock` locking for **multi-bag mode only** — those files are shared between keys and mutated in place, so atomic rename can't make them safe: `put`/`get`/`_lock_path` overrides plus `_file_read_lock_with_fallback` — on read-lock timeout logs a warning and reads anyway, a torn/missing file then surfaces as `KeyError` — live here now, locking `{prefix}.h5.lock` per bag, unlinked with the emptied bag by `_evict`; per-key mode `prefix_length=0` inherits the base's lock-free atomic-rename `put`/`get` (H5Bag writes the temp sibling in full) and litters nothing; +`rebag(version_validator="none")` re-saves every bag through a chosen validator, useful when older bags would fail strict version checks; `_from_file` opens the bag with `H5Bag(path, _skip_load=True).load(...)` so the file is opened exactly once per read instead of twice — PR #616; optional `prefix_length: int | None = 2` on `BagOfHoldingH5FileBackend` multiplexes keys sharing the first `prefix_length` chars into one `root/{prefix}.h5` file as sibling groups named by the full key, via bagofholding 0.1.12's `file.h5/group` path addressing — single-level, fixed-length split only; the default `2` multi-bags into up to 256 files, `prefix_length=0` restores the one-file-per-key layout, and `prefix_length=None` infers the length from the files already in `root` (empty root → the default `2`) — PR #746 closes #556. The PR #748 add-ons: `refix(n)` copies every entry into a new `prefix_length` layout and returns the re-fixed storage, leaving the receiver invariant (target must be an explicit int, `0` = per-key; fails fast on unreadable entries; resumable — entries already in the target layout are skipped), `__post_init__` raises `ValueError` when the configured `prefix_length` doesn't match the layout of files already in `root` (skippable via the init-only `check_consistency=False`, which requires an explicit `prefix_length` and makes the instance blind to all other layouts' files), and the `consolidate(root, n)` classmethod repairs a mixed-layout root by refixing every other prefix length it finds to `n`), `sql.py` — concrete backends (each exposes `Value*` and/or `Call*` classes; `sql.py` only has `Sql` for calls). `MemoryBackend.put`/`get` deep-copy values, so mutating a stored object after retrieval does not affect later reads. `Sql.query` always pushes name/module/version/code_digest/result and argument filters down to SQL (arguments are compared as `digest(value)` strings via `JOIN`s on the `arguments` table). Metadata filters are pushed down only when *every* filter value is a simple scalar (`str`/`bool`/`int`/`float`) via JSON-extract `as_*` casts; any `None` or complex (e.g. list) value disables metadata pushdown only — name/argument filters still apply at SQL level — and the post-load `meta_matches` check runs on every yielded result regardless. `Sql` does not inherit from `CallMixin` — it implements `CallStorage.save` directly, folding the existing-row check into a private `_persist_call` helper that runs in one transaction (no separate `contains`+`evict` round-trip), with `PerKeyLockMixin` keeping concurrent saves serialised (see `regression/test_sql_concurrent_save.py`). The companion private helper `_fetch_call` materialises a `DigestedCall` from a row plus its argument/metadata child rows; `Sql` does not expose any `put`/`get` methods (it isn't a `StorageBackend` subclass). `_coerce_sqlite_url` accepts a bare path (treated as sqlite, parent dir auto-created), a `sqlite:` URL, or any other SQLAlchemy URL (e.g. `postgresql://`, `mysql+pymysql://`) verbatim. `:memory:` is special-cased. SQLite-only PRAGMAs are gated on `dialect.name == "sqlite"`: `foreign_keys=ON` runs on every connect (per-connection setting), `journal_mode` is set **once** at engine creation because it persists in the db file (`WAL` by default, `DELETE` when `_is_network_filesystem(db_path)` matches — Linux-only, parses `/proc/mounts` with a longest-mount-prefix / last-wins tie-break so an autofs stub followed by the real `nfs` mount at the same point resolves to `nfs`; PRs #820, #822 close #815). `:memory:` skips `journal_mode` entirely. The schema is three tables: `calls`, `arguments` (one row per arg, `UNIQUE(call_key, name)`, ordered by `position`), `metadata` (one JSON blob per metadata namespace, `UNIQUE(call_key, name)`). `arguments.call_key`/`metadata.call_key` are FKs with `ondelete="CASCADE"`, so `_evict` is a single `session.execute(delete(CallModel).where(...))` (SQLAlchemy DSL, no raw SQL or ORM materialisation) and lets the DB clean up child rows (SQLite needs the `foreign_keys=ON` PRAGMA the dialect listener installs; Postgres/MySQL enforce FK cascades natively). MySQL/MariaDB needs explicit `VARCHAR(255)` for indexable name columns; other dialects get unbounded `TEXT` via `String().with_variant(...)`. `Sql` also accepts `check_same_thread=False` only for sqlite drivers (skipped for Postgres/MySQL where the flag would raise at connect).
-- `destructuring.py` — `DestructuringMixin` for recursive value splitting + `Digested` ABC with markers `DigestedIterable` (lists/tuples), `DigestedDict`, and `DigestedFields` (shared base reconstructing instances via `object.__new__` + `__setattr__`, bypassing `__init__`/`__post_init__`, so `init=False`/`InitVar`/frozen/slots fields round-trip) with two concrete subclasses `DigestedDataclass` (stdlib dataclasses) and `DigestedAttrs` (`attrs`-decorated classes). All preserve digest equivalence via `__digest__`. Subclassing contract: `sunder` is a *concrete template method* — a new `Digested` subclass implements `underlying`, `mend`, `child_items`, and the three abstract classmethod hooks `_slots(value)` (enumerate `(label, child)` pairs to recurse into, or `None` to opt out), `_rebuild_plain`, and `_rebuild_digest`; neither `DigestedIterable` nor `DigestedDict` overrides `sunder` itself, and a `DigestedFields`-style subclass implements only the static `_field_items` (PR #877 fixed `docs/dev/extending_destructurer.rst`, which documented "implement `sunder`" and yielded an uninstantiable class). `DestructuringMixin` is a `ValueStorage` subclass — operates at the `save`/`load` layer, not `put`/`get`; compose **above** `ValueMixin` in the MRO. `remaining_depth` (default `1`) controls how deep structures are split across keys. `child_digests(key)→set[Digest]` returns the immediate digest references of a stored entry (raw, pre-`mend`); `count_reuses()` tallies how often each key is referenced as a sub-component (useful for GC-style audits). `Digested` inherits `storage.base.ChildItems` — the record-level interface (`child_items() -> [(label, child)]`, with a concrete `child_digests()` derived from it) that every record holding other stored entries implements, the path layer's `FileBlob`/`DirectoryBlob` included; `ValueStorage._raw_sub_digests` is one generic reader over it rather than a per-mixin `match`, so a wrapper registered via `register_destructurer` participates in `gc`/`count_reuses` automatically (closes #883) and no layer can describe its records to the loader while staying invisible to the sweep. The `HasChildDigests` `runtime_checkable` Protocol declares the *storage*-level `child_digests(key)` shape so `Cache.gc()` can opt-in to transitive walks via plain `isinstance` — any future value storage that exposes `child_digests` satisfies it without explicit registration. NamedTuples are deliberately **not** destructured (`_is_trojan_tuple` guard). `register_destructurer(pred, fn)` (re-exported from `fleche.storage`) appends a new entry to the module-level `_DESTRUCTURERS` list — first match wins, so registering a handler for a brand-new container type is safe; ordering matters if you want to override list/dict/dataclass/attrs.
-- `thread_safe.py` — `SerializingMixin(OperationContext)` (single `_PicklableRLock`), `PerKeyLockMixin(OperationContext)` (striped locks via a module-level `_per_instance_locks: WeakKeyDictionary`; per-instance `WeakValueDictionary[key, RLock]` — so the storage instance must be **hashable**, which all the frozen-dataclass concrete classes are). Both mixins override `_operation_context(key, *, intent=Intent.WRITE)`; chain via `super()._operation_context(key, intent=intent)`. Both short-circuit `intent=Intent.READ` to a plain `yield` (no lock acquired) — the no-op shared-lock placeholder. Inheriting from `OperationContext` directly (rather than `KeyManagement`) is what lets them attach at *either* the storage layer or the cache layer — `BaseCache(OperationContext)` since PR #622 closed #569. `_PicklableLock`/`_PicklableRLock` survive pickle round-trip with state not preserved — in-process only, NOT inter-process synchronisation.
+- `base.py` — `OperationContext` is the root of both storage and cache hierarchies;
+  chain `_operation_context` via `super()._operation_context(key, intent=intent)`.
+  `Intent.READ` is a **no-op** placeholder for a future shared lock — never use it to guard a read-modify-write.
+  `KeyManagement.expand` rejects prefixes under 4 chars;
+  subclasses override only `_prefix_candidates`.
+  `ValueMixin`/`CallMixin` bridge `save`/`load`/`query` onto `put`/`get`.
+  `ValueMixin.save` skips keys `_contains` already reports (content-addressed, so the stored value is equal), while `CallMixin.save` always overwrites, since a record under one lookup key can change (`rerun`, metadata).
+  The skip makes **`put` atomicity a hard invariant**: a key must become visible to `_contains`/`get` only once its entry is complete, crash mid-write included.
+  Entries that are present but damaged anyway (pre-0.22 non-atomic writes, power loss without `fsync`, damage on disk) heal on read: a backend's `get` raises `CorruptEntry` (a `KeyError`) on a positive structural signal of damage, and `ValueMixin.load` evicts the entry, so the next `save` in any process writes it again.
+  Only positive signals count, never an error an intact entry could also raise: pickle storages flag a malformed signature, a broken gzip stream, or unsigned data not ending in STOP, but not an unpickling error on intact bytes (a missing module);
+  HDF5 storages raise no `CorruptEntry` at all, since a damaged file and one locked by a writer both surface as `OSError`.
+  `UnverifiedEntry` (also a `KeyError`) is a well-formed signature no held key verifies (`security.SignatureMismatch`): another key holder's valid entry, or a tampered one, and never evicted.
+  A damaged value is found only when read, so a new result whose value is already stored damaged costs one extra run: the lookup fails, evicts, and the function runs again (accepted).
+  `SaveError` is the only exception a backend may let out of `put`: every backend wraps any serialisation (or copy) failure as `SaveError(value) from e`, deliberately broad because serializers re-raise whatever `__reduce__` raised.
+  Callers key on it — `Call._to_digested` degrades a refused argument to a digest-only reference (hashed into the key, not stored) and `Cache.save` turns a refused result into `Rejected` — so a raw exception escaping `put` fails `prepare` and runs every call touching that value uncached.
+  `@register_storage(name, kind)` on a backend class fills the config dispatch table.
+  The registry is one dict, `base._STORAGE`: `(name, kind)` to the qualified name of the class holding it and its constructor.
+  Each pair belongs to one class, compared by qualified name so a reload may re-register;
+  another class under a taken pair raises `ValueError`.
+  `sql` is in it from the start with no constructor, which `get_storage_constructor` resolves by importing `storage/sql.py`.
+  Tests that register backends snapshot and restore `_STORAGE`.
+  There is deliberately no inherited `to_config`: each concrete class writes its own, and `storage_to_config` checks the exact class so a subclass can't round-trip as its parent.
+- `file.py` — `FileStorage` is **lock-free**: `put` writes a dot-prefixed temp sibling and renames it into place, so `_to_file` must write a complete file at whatever path it gets.
+  `list()` skips `*.lock` and dot-files;
+  legacy `*.lock` litter is deliberately not swept.
+- `pickle_file.py` — serializers come from a lazily-importing `_SERIALIZERS` registry;
+  gzip is detected by magic on read.
+- `bagofholding_file.py` — the only backend that still locks (`filelock`, `lock_timeout`), and only in **multi-bag** mode (`prefix_length > 0`, default `2`), where one `.h5` is shared by keys and mutated in place.
+  `prefix_length=0` is one file per key and lock-free;
+  `None` infers from existing files, and a mismatch with files in `root` raises at construction.
+  `refix(n)` / `consolidate(root, n)` migrate layouts.
+  Multi-bag `put` writes into a `.staging-<key>` group and renames it to `<key>` under the bag lock, the in-file analogue of the temp-file rename;
+  `list`/`_contains` never see staging groups, a refused save drops its staging group, and every `put` sweeps staging leftovers of dead writers from its bag.
+  `rebag` rewrites through `put` for the same reason.
+  Staging covers writes that end with the bag closed (exceptions, Ctrl-C/`SIGINT`), not SIGKILL or default-handler `SIGTERM` while `H5Bag.save` holds the bag open: HDF5 then leaves its open-for-write flag set and the whole bag unreadable, so `save` into it raises a raw `OSError` (pre-existing, unfixed).
+  Check #893 before touching `lock_timeout`.
+- `memory.py` — `put`/`get` deep-copy.
+- `sql.py` — `Sql` stores calls only and is not a `StorageBackend`: it saves in one transaction and evicts with one `DELETE`, child rows going by `ON DELETE CASCADE` (SQLite needs `foreign_keys=ON` per connection).
+  `query` always pushes name/module/version/code/argument filters to SQL, metadata filters only when every value is a simple scalar, and re-checks metadata in Python regardless.
+  `journal_mode` is set once per database: `WAL`, or `DELETE` on a network filesystem.
+  `:memory:` is detected via `engine.url.database`, since the rendered URL percent-encodes it.
+  MySQL needs `VARCHAR(255)` on indexed columns.
+  Across processes sharing one server database,
+  `_create_schema` retries `create_all` (concurrent first opens race on `CREATE TABLE`) and `save` retries a transaction aborted as a deadlock victim (InnoDB 1213, Postgres `40P01`/`40001`, up to `_DEADLOCK_ATTEMPTS`);
+  `regression/test_sql_non_sqlite_backends.py::test_concurrent_processes_on_fresh_database` pins both against real servers.
+- `destructuring.py` — `DestructuringMixin` stores containers, dataclasses and attrs instances as separately stored parts (`remaining_depth`), composed **above** `ValueMixin`.
+  `Digested*` markers keep digest equivalence via `__digest__` and rebuild fields via `object.__new__` + `__setattr__`, so `init=False`/`InitVar`/frozen/slots round-trip.
+  Records whose class resolves any pickle hook (`__getstate__`, `__setstate__`, `__reduce__`, ...) to something other than `object`'s are never claimed by the dataclass/attrs predicates, so they are stored whole and the serializer runs the hooks (#1104);
+  that includes the hooks dataclasses writes for frozen slotted classes and attrs for slotted ones (attrs' `__setstate__` resets `cache_hash`), so `attrs.define` records are stored whole.
+  Wrappers mark exactly the path from an entry's root to each reference: in `sunder` an inlined wrapper child counts as a reference,
+  `Digested.get` mends nested wrappers, and `_raw_sub_digests` searches them, so `child_digests` and `gc` see references held through an inlined wrapper;
+  `DigestedIterable` hashes via its underlying container, so an inlined tuple wrapper stays a valid dict key.
+  NamedTuples are not destructured (their constructor takes fields, not one iterable) but count as scalars (depth 0), inlined whole.
+  Scalars (depth 0, inlined like `int`) are `_SCALAR_TYPES` plus `_FOREIGN_SCALARS`, the latter matched by module and class name so numpy and pandas stay unimported;
+  anything else no destructurer claims is opaque (depth ∞).
+  `register_destructurer` appends to `_DESTRUCTURERS`, first match wins.
+  Packages declare destructurers under the `fleche` entry point `destructure`;
+  `_load_entry_points` registers them once, before the first `DestructuringMixin.save`, since destructuring decides before anything is digested and so cannot wait for digest's lazy entry-point load.
+  fleche-numpy uses it for `dtype=object` arrays (`fleche_numpy.destructure.DigestedArray`) and makes other arrays without object fields leaves (depth 0);
+  fleche-pandas makes `DataFrame`/`Series`/`Index` leaves, fleche-ase an `Atoms` without a live calculator (one other than `SinglePointCalculator`).
+  `Digested` inherits `storage.base.ChildItems`: every record that holds other stored entries declares them once through the abstract `child_items()`, and the record-level `child_digests()` derives from it.
+  `ValueStorage._raw_sub_digests` is one generic reader over that interface instead of a per-mixin `match`, so a wrapper registered via `register_destructurer` takes part in `gc`/`count_reuses` (#883, #905).
+- `paths.py` — `PathValueMixin` stores a `Path` by content, composed **below** `DestructuringMixin` and above `ValueMixin`.
+  A file is a `FileBlob(name, content digest)`, a directory a `DirectoryBlob({child name: digest})` with its own name left out, the content plain `bytes` entries;
+  `load` materializes them as `TempPath`s, whose temp tree lives while any path derived from it is referenced.
+  The `Path` arm of `digest` mirrors this exactly (`digest(path) == values.save(path)`), so change the two together, salts included.
+  A missing or unreadable path is `Indigestible`: the call runs uncached.
+  Only destructured containers hand a nested path to this layer;
+  inside an opaque value it is pickled as a name.
+  Both blobs are `ChildItems`.
+  `load` mends, so reference walks (`child_digests`, `count_reuses`, hence `gc`) read through `ValueStorage.load_raw` — reading through `load` there hides the blob's references and `gc` deletes the content.
+  `find_path` mirrors `digest`'s walk, not destructuring, and backs the `SshCache` guard: a `Path` never crosses the wire (`RemotePathUnsupported`), a path argument degrades to a digest-only reference and a path result to `Rejected`.
+- `thread_safe.py` — `SerializingMixin` and `PerKeyLockMixin` (striped locks keyed by the instance, so instances must be **hashable**) subclass `OperationContext` directly, so they attach at either layer.
+  `_PicklableLock`/`_PicklableRLock` pickle without state — in-process only.
 
-**Storage class composition:** Concrete classes are `@dataclass(frozen=True)` and inherit via MRO. Cache-layer MROs: `Cache(PerKeyLockMixin, BaseCache)`, `CacheStack(PerKeyLockMixin, _MultiCache)`, `CachePool(ReadOnlyMixin, _MultiCache)` — the lock mixin lives at both the cache and storage layers (PR #622). Thread-safety mixins are **already baked into** every stateful concrete class — do not wrap them again:
-- `ValueMemory(PerKeyLockMixin, DestructuringMixin, ValueMixin, MemoryBackend)`
-- `CallMemory(PerKeyLockMixin, CallMixin, MemoryBackend)`
-- `ValuePickleFile(PerKeyLockMixin, DestructuringMixin, ValueMixin, PickleFileBackend)`
-- `CallPickleFile(PerKeyLockMixin, CallMixin, PickleFileBackend)`
-- `ValueBagOfHoldingH5File`/`CallBagOfHoldingH5File` — same pattern (PerKeyLock + [Destructuring] + …Mixin + BagOfHoldingH5FileBackend)
-- `Sql(PerKeyLockMixin, CallStorage)` — bespoke; bypasses `StorageBackend`/`CallMixin`, implements `save`/`load`/`query` directly against SQLAlchemy (private `_persist_call`/`_fetch_call` helpers handle a single row + its child tables — no `put`/`get` method is exposed because `Sql` is not a `StorageBackend` subclass); `__reduce__` reconstructs from `(url, echo)`
-- `ValueVoid(ValueMixin, VoidBackend)`/`CallVoid(CallMixin, VoidBackend)` — no lock mixin (trivially thread-safe; nothing to protect)
-
-Each mixin/backend declares its own dataclass fields; Python's dataclass machinery merges them into one generated `__init__` via MRO — **do not pass `init=False`** on user-facing fields. Internal state (locks, `_keys` on `SizeLimitedMixin`, `engine`/`session`/`_local` on `Sql`) uses `field(init=False, repr=False, compare=False)` and is rebuilt in `__post_init__` via `object.__setattr__`. Fields and config keys are independent: each concrete storage's `to_config` names its keys explicitly, so a new field only reaches a round-tripped config if you add it there — and fields that are `init=True` but not configuration (`MemoryBackend.storage`, `PickleFileBackend.dumps`/`loads`) are simply never mentioned. `MemoryBackend`/`ValueMemory`/`CallMemory` carry an explicit `__hash__ = object.__hash__` because their `storage: dict` field is unhashable; the file-backed classes don't need this since all of their fields hash by value. `MemoryBackend.__init_subclass__` enforces this: every subclass that omits `__hash__ = object.__hash__` from its class body gets a `TypeError` at class-definition time (closes #634). `@dataclass(frozen=True)` regenerates `__hash__` on every subclass so the parent-class override does not carry through — without the guard the failure would surface only later, as a cryptic `TypeError: unhashable type: 'dict'` inside `PerKeyLockMixin._per_instance_locks[self]`.
-
----
+**Composition:** concrete classes are `@dataclass(frozen=True)` composed by MRO, with locking already baked in — do not wrap them again: `Cache(PerKeyLockMixin, BaseCache)`,
+`CacheStack(PerKeyLockMixin, _MultiCache)`,
+`CachePool(ReadOnlyMixin, _MultiCache)`,
+`ValueMemory(PerKeyLockMixin, DestructuringMixin, PathValueMixin, ValueMixin, MemoryBackend)`,
+`CallMemory(PerKeyLockMixin, CallMixin, MemoryBackend)` (file and HDF5 pairs follow the same pattern),
+`Sql(PerKeyLockMixin, CallStorage)`;
+`ValueVoid`/`CallVoid` have no lock.
+Dataclass fields from every base merge into one `__init__`, so don't pass `init=False` on user-facing fields;
+internal state uses `field(init=False, repr=False, compare=False)` and is rebuilt in `__post_init__`.
+`MemoryBackend` subclasses need `__hash__ = object.__hash__` (frozen dataclasses regenerate `__hash__`, and the `dict` field is unhashable);
+`__init_subclass__` enforces it.
 
 ## Architecture notes
 
 ### Core data flow
 
-1. `@fleche()` wraps a function; on construction it builds a `FunctionProfile` (signature, qualname, module, version, code_digest, ignored/required arg sets — from `Ignored`/`Required` annotations and explicit `ignore=`/`require=` decorator args).
-2. On call: `Digest` args auto-expanded → `Call.from_call()` binds via signature (applies defaults) → policy strips ignored args → `.to_lookup_key()` → `digest()` (SHA256 hex).
-3. Hit → return stored result. Miss → run `pre` metadata hooks, execute, run `post` hooks, save `Call` + result. If result is a `Future`, save is attached as `add_done_callback`.
-4. Active cache is a `ContextVar` — thread-safe, switchable via `with cache(my_cache):`.
-5. Special cases: `None` return → not cached (warning). `Indigestible` arg → call runs uncached. Missing `Required` kwargs → call runs uncached.
+1. Decoration builds a `FunctionProfile`;
+   `code_digest` hashes code plus captures and defaults, falling back to code-only (with a warning) when those can't be digested.
+2. On call: `Digest` args expanded → `Call.from_call()` binds and applies defaults (so defaults reach the key regardless of `hash_code`) → ignored args stripped → `to_lookup_key()` → `digest()`.
+3. Hit → stored result;
+   miss → `pre` hooks, `prepare`, execute, `post` hooks, `commit`.
+4. Runs uncached on a `None` return (warning), an `Indigestible` argument, or a missing `Required` kwarg.
 
 ### Cache key control
 
-Decorator kwargs (`wrapper.py`): `version`, `meta`, `hash_version`, `hash_module`, `hash_code` (hashes `func.__code__`), `require`/`ignore` (arg name lists), `isolate` (runs in a unique tempdir under `$XDG_CACHE_HOME/fleche/cwd/`, defaulting to `~/.cache/fleche/cwd/` when the env var is unset — **not thread-safe**, uses `os.chdir`). Per-argument markers are `Ignored[T]` / `Required[T]`. Bump `version=` to invalidate without changing code; `Required` kwargs not explicitly passed make a call run uncached (warning logged).
+Decorator kwargs: `version`, `meta`, `hash_version`, `hash_module`, `hash_code`, `require`/`ignore`, `isolate` (tempdir via `os.chdir` — **not thread-safe**);
+per-argument `Ignored[T]` / `Required[T]`.
+`hash_code=False` stays the default because flipping it invalidates every cache, so closures from one factory share an entry unless `hash_code=True`.
 
 ### Config
 
-Authoritative type-string reference and a worked TOML example live in `config.py`'s module docstring. Two API layers:
-
-- `cache_from_config(d)` shape-dispatches in order: list → `CacheStack`; dict with `pool` key → `CachePool` (read-only); dict with `template` key → expand via `_CACHE_TEMPLATES` then recurse; `type="ssh"` → `SshCache`; dict with `max_size` → `SizeLimitedCache`; else plain `Cache`. A `read_only: true` then wraps the result in `ReadOnlyCache`.
-
-- `template` shorthand (PR #777) — a dict shape that expands to a full `values`/`calls` pair via one of the entries in `config._CACHE_TEMPLATES`. Symmetric templates (`memory`, `pickle`, `cloudpickle`, `dill`, `bagofholding_hdf`) use the same backend for both storages; the filesystem ones split a required `root` into `root/values` and `root/calls`. The `sql` template pairs a filesystem value backend (`values=` overridable, default `bagofholding_hdf`) under `root/values` with SQL call storage (`url=` overridable, default `sqlite:///root/calls.db`). Cache-level modifiers (`read_only`, `max_size`) are carried through to the expanded config; anything the template doesn't cover (mixed backends, per-backend `compress`/`secret_key`/…) falls back to the explicit `values`/`calls` form. Unknown template names / missing required kwargs raise `ValueError`. Templates nest inside stacks/pools by dropping the `{"template": …}` dict into the list / `pool` array.
-
-- `BaseCache.from_config(config)` (PR #777) is a public classmethod thin wrapper around `cache_from_config`, defined on `BaseCache` in `caches.py` with a lazy `from . import config` import (module-level import would be circular). The returned cache is whatever shape the config dispatches to, not necessarily `cls`; pass it to `cache(...)` to install it.
-
-- `load_cache_config(name)` is the TOML loader (called at import time from `state.py`); routes through `cache_from_config`. `"memory"` / `"void"` are special-cased and bypass the file; `"default"` (and no-arg) resolves to the configured default cache, interned under `None`. `metadata = [...]` accepts `"Runtime"`, `"Environment"`, and `"Git"` — `"Tags"` raises (needs arguments).
-
-(The user-facing version of this — what to actually put in a `fleche.toml` — is in [USAGE.md](USAGE.md#config-files--where-fleche-looks-and-whats-in-them).)
-
-### Security (optional)
-
-Only pickle-family backends are signed. Key rotation: first key in the list signs, all keys are tried on verify. `SignatureError` raised by `SignedBytes.loads` is caught in `PickleFileBackend._from_file` and re-raised as `KeyError` — so tampered or wrong-key entries behave like a cache miss instead of crashing the program.
+`cache_from_config(d)` dispatches in order: list → `CacheStack`;
+`pool` → `CachePool`;
+`template` → expand via `_CACHE_TEMPLATES` and recurse;
+`type="ssh"` → `SshCache`;
+`max_size` → `SizeLimitedCache`;
+else `Cache`;
+`read_only: true` then wraps it in `ReadOnlyCache`.
+`BaseCache.from_config` imports `config` lazily (module level would be circular) and may return another class than `cls`.
+`_load_config` rebases relative `root`/`url` onto each file's directory before merging;
+programmatic values still resolve against the CWD.
+The type reference is `config.py`'s module docstring;
+discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-looks-and-whats-in-them).
 
 ## Test layout
 
-`tests/` has `conftest.py` (registers `tests.fixtures` as a pytest plugin), `fixtures.py`, `strategies.py` (hypothesis composite strategies: `dataclasses`, `namedtuples`, `calls`), and four subtrees: `unit/`, `integration/`, `regression/`, `smoke/`. Pytest config is `[tool.pytest.ini_options]` in `pyproject.toml` (registers the `smoke` marker — see below).
-
-- `unit/` — one subdirectory per module under test: `caches/`, `call/`, `config/`, `digest/`, `fleche/`, `metadata/`, `storage/`. Filenames mirror the feature being tested, so a single `ls` of the relevant subdir is the fast path. Non-obvious landing spots worth knowing without grepping:
-  - `digest/test_digest.py` (core `digest()` dispatch over built-ins), `digest/test_entry_points.py` (third-party hook loading), `digest/test_attrs.py` (attrs-class digest path), `digest/test_digest_methods.py` (`Digest.expand`/`Digest.shrink` instance helpers).
-  - `call/test_code_digest.py` (`code_digest` participation in lookup key), `call/test_partial_binding.py` + `call/test_matches.py` (`QueryCall` semantics), `call/test_dehydrate.py` (`Call`↔`DigestedCall`↔`LazyCall` round-trips), `call/test_prepared_call.py` (the two-phase save protocol landed in PR #793 — argument-mutating body cannot leak into the recorded key; `PreparedCall.commit`/`.abandon` finality; context-manager auto-abandon on exception; the `save(PreparedCall)` path never re-stashes arguments; `Cache.redigest` still works on already-fetched calls via the plain-`Call` `save` overload).
-  - `caches/test_filter.py` covers `FilteredCache` / `Cache.filter`; `caches/test_expand_shrink.py` covers cross-substorage digest prefix resolution; `caches/test_gc.py` and `caches/test_redigest.py` cover the matching `Cache` methods (the `test_redigest.py` gaps 2-5 called out in #618 were closed by PR #706 — see "Decisions already landed" below); `caches/test_lazy_call.py` covers the `LazyCall` fetch/detach paths; `caches/test_operation_context_cache.py` pins the `BaseCache(OperationContext)` wiring landed in PR #622 (per-key hook entry on `save`/`load`/`evict`/`contains`/`expand`/`shrink` plus the `PerKeyLockMixin` chain); `caches/test_cache.py::test_cache_query_logs_and_skips_calls_that_fail_to_fetch` (PR #818) pins the corrupt-cache silent-skip contract on `Cache._query` — an exploding `DigestedCall.fetch` in the middle of a query stream logs at ERROR on `fleche.cache` and continues rather than aborting iteration. Per-class files (`test_cache.py`, `test_cache_stack.py`, `test_cache_pool.py`, `test_readonly_cache.py`, `test_refreshing_cache.py`, `test_size_limited.py`) follow the class name.
-  - `config/test_cache_from_config.py` + `test_cache_to_config.py` cover the config round-trip; `test_storage_to_config.py` is the storage-only path; `test_config.py` covers the TOML discovery walk.
-  - `storage/test_operation_context.py` (mixin chaining), `storage/test_mixins.py` (`ValueMixin`/`CallMixin` contract in isolation), `storage/test_thread_safe.py` (the `SerializingMixin`/`PerKeyLockMixin` lock-mixin behaviour), `storage/test_destructuring_dataclasses.py` + `test_destructuring_storage.py` (`DestructuringMixin` + the `Digested*` markers), `storage/test_transform.py` (`CallStorage.transform`), `storage/test_secure_storage.py` (HMAC-signed pickle path), `storage/test_overwrite.py` (save-over-existing semantics), `storage/test_short_digest.py` (prefix-key resolution), `storage/test_optional_deps.py` (per-backend missing-dep `ImportError` surface via `patch.dict(sys.modules, {…: None})` reimport; complements the round-trip in `tests/smoke/test_optional_deps.py`), `storage/test_file_storage.py` (`FileStorage` base — locking, `_to_file`/`_from_file` round-trip). SQL-specific: `test_sql_query.py` (query pushdown), `test_sql_pragmas.py`, `test_sql_url_coercion.py`, `test_sql_digest_types.py`. Per-backend basics live in `test_storage.py` + `test_{pickle_file,bagofholding_file,void}*.py`.
-  - `fleche/test_fleche.py` (broad `@fleche()` smoke), `fleche/test_bound_wrapper.py` (cache/metadata pinning + pickle round-trip), `fleche/test_query_iterator.py` (chainable/terminal `QueryIterator` ops), `fleche/test_decorator_attributes.py` (`.call`/`.digest`/`.fleche.*` helper attachment), `fleche/test_type_hints.py` (`Ignored[T]`/`Required[T]` annotation parsing), `fleche/test_signature_binding.py` + `fleche/test_process_args.py` (ignore/require interactions), `fleche/test_ignore_digest.py` + `fleche/test_digest_args.py` (`Ignored`/`Digest` arg handling), `fleche/test_dataclass_input.py` (dataclass argument digesting), `fleche/test_hash_code.py` (`hash_code=True` decorator kwarg), `fleche/test_futures.py` (the `Future` save-via-`add_done_callback` path), `fleche/test_processpool.py` (executor-backed end-to-end), `fleche/test_rerun.py` (`.rerun` helper), `fleche/test_workdir.py` (`isolate=` tempdir behaviour).
-  - `metadata/test_metadata.py` is the only file under `unit/metadata/` — covers the `MetaData` ABC plus the four built-ins.
-  - Five files directly under `unit/` (not inside a subdir): `test_cache_sticky.py` (sticky `cache()` context semantics), `test_pickle.py` (pickling caches/wrappers), `test_main.py` (`python -m fleche` CLI dispatcher), `test_remote.py` (`SshCache` RPC unit tests, ssh extra), `test_executor.py` (`wrap_executor` unit coverage — the `submit` monkey-patch, the executor-reserved kwarg splitter, and the `BoundWrapper.bind` short-circuit; PR #782 lifted this module from ~16% to 100% statement + branch coverage).
-
-  Optional-dep tests use `pytest.importorskip(...)` — don't wrap imports in `try/except ImportError`.
-- `integration/` — `test_integration.py` (main), `test_notebooks.py` (exercises `notebooks/`), `test_parallel_execution.py`, `test_methods.py` (caching of bound methods / methods-as-args), `test_wrapper_query_integration.py`, `test_hash_code_integration.py`, `test_remote.py` (`SshCache` end-to-end, ssh extra).
-- `regression/` — `test_issue_{217,297,319,352,451,452,485,578,592,691}.py`. Notable: #691 — `wrap_executor.submit` binds *any* non-fleche callable (not just fleche-decorated ones) so a plain outer function that calls a fleche function inside a worker still sees the active cache/metadata; #217 — `CacheStack.load` serialises per-key back-fill so concurrent loaders don't all run the base's non-atomic save (PR #629); #451 — `Cache.redigest` holds both old- and new-key locks across save+evict so a concurrent reader never sees the call under both keys nor neither (PR #631); #452 — `_transfer_one` holds `self._operation_context(key)` across `contains`→`save` so concurrent transfers can't both pass the check and double-save (PR #630); #485 — `_in_flight[key]` is populated for only the cache-write window so a second `compute()` that arrives while save is in progress hits the resolved future (PR #627); #578 — legacy SQLite DBs that stored `version` as a raw INTEGER must not crash `Sql.load`'s `json.loads`; #592 — pins `QueryIterator._cache is source` after `BaseCache.transfer` was collapsed onto `QueryIterator.transfer`. Plus `test_sql_concurrent_save.py`, `test_sql_table_uniqueness.py`, `test_sql_non_sqlite_backends.py`, `test_wrap_executor_cloudpickle_lock.py` (PR #778 — see "Decisions already landed" below), `test_builtin_signature.py` (PR #559 — `inspect.signature` falls back to `(*args, **kwargs)` for C builtins lacking `__text_signature__`). Concurrency tests share `run_workers()` from `tests/fixtures.py` (PR #633).
-- `smoke/` (PR #609) — `test_optional_deps.py`: one tiny `@fleche()` round-trip per optional dep (cloudpickle / dill / sqlalchemy / bagofholding / attrs), asserting the second call is served from the backend so the dep is genuinely functional (not just importable). Selectable with `pytest -m smoke` (the `smoke` marker is registered in `pyproject.toml`). Intended as a pre-release sanity check of the packaged distribution; uses `pytest.importorskip`, so absent deps skip rather than fail.
-
-Shared fixtures (in `fixtures.py`):
-- `call_storage` / `value_storage` / `storage_backend` — *parametrised* over every concrete backend (memory, pickle/cloudpickle/dill files, bagofholding h5, plus sql for `call_storage` only). `call_storage`/`value_storage` pickle parametrizations bake in a fixed `secret_key` so signing is exercised by default; `storage_backend` skips `secret_key` to test raw `put`/`get` without signing. New backends should be added to these fixtures so they're swept by every consumer test.
-- `call_storage` additionally gains `sql_postgres` / `sql_mysql` parametrizations when `FLECHE_TEST_POSTGRES_URL` / `FLECHE_TEST_MYSQL_URL` are set; each yields an `Sql` backed by a freshly-created database that is dropped on teardown. CI populates these env vars from the `postgres` / `mariadb` service containers in `.github/workflows/tests.yml` (`sql-backends` job).
-- `postgres_sql` / `mysql_sql` — single-shot variants of the above (skip when the URL env var is unset). Use these in tests targeting dialect-specific concerns rather than a cross-backend sweep; the cross-backend `external_sql` fixture in `regression/test_sql_non_sqlite_backends.py` parametrizes over both lazily via `request.getfixturevalue` (declaring both as direct dependencies cascades the unconfigured-side skip onto every test).
-- `clean_cache` — yields a fresh in-memory `Cache(ValueMemory, CallMemory)` (does **not** install it as the active cache; use `with cache(clean_cache):` if you need that).
-- `file_cache` — disk-backed pickle `Cache` rooted at `tmp_path`.
+- `unit/digest/test_sister_packages.py` pins pre-split numpy/pandas digests and checks that fleche refuses those types without the sister packages.
+- `unit/<module>/` mirrors the source (`caches/`, `call/`, `config/`, `digest/`, `fleche/`, `metadata/`, `storage/`), filenames named after the feature;
+  `integration/` is end-to-end (including every notebook via `test_notebooks.py`);
+  `regression/test_issue_<N>.py` is one file per issue;
+  `smoke/` is one round-trip per optional dep (`pytest -m smoke`).
+- `tests/conftest.py` makes `import test` fail on every interpreter, so no test may rely on CPython's optional `test` package.
+- Gate optional deps with `pytest.importorskip` or a `skipif` on an import flag — never a bare `try/except ImportError`.
+- `tests/fixtures.py`: `call_storage` / `value_storage` / `storage_backend` are parametrised over every backend — add a new backend there (three spots: `_build_value_storage`, `_build_call_storage` and `storage_backend` itself, #791).
+  `paired_storages` sweeps `(value_storage, call_storage)` pairs diagonally rather than crosswise.
+  `FLECHE_TEST_POSTGRES_URL` / `FLECHE_TEST_MYSQL_URL` add real-server `Sql` cases.
+  `clean_cache` is not activated — use `with cache(clean_cache):`.
+  Concurrency tests share `run_workers()`.
+- Deleting tests: redundancy is collective, so "covers nothing uniquely" is no criterion;
+  remove only tests strictly weaker than a same-file sibling, keeping per-file coverage identical.
 
 ## Other directories
 
-- `benchmarks/` — `benchmark_{digest,integration,storage}.py`, `run_benchmarks.py`, `compare_results.py` (diff two `results.csv` runs), `utils.py`, `profile_digest_types.py` (per-type cProfile harness), `results.csv`.
-- `docs/` — Sphinx sources, grouped by topic: root holds `index`, `installation`, `parallel_execution`; `usage/` holds `tldr`, `purity`, `helpers`, `file_semantics`, `lazy_call`, `query` (`tldr` first, PR #745; `purity` carries the general "fleche caches pure functions" contract — arguments keyed as passed, mutation and other side effects not replayed — that `file_semantics` states for paths); `digests/` holds `digests_as_args`, `digest_equivalence`, `entry_points` (added by PR #752 as the dedicated fleche-ase / third-party plug-in page); `storage/` holds `configuration`, `destructuring` (figures + prose on destructuring/dedup/`remaining_depth`), `cache_stack`, `security`; `dev/` holds `call_lifecycle` (the two-phase `prepare`/`commit`/`abandon` save protocol and the miss/hit sequences behind a decorated call), `custom_digests`, `extending_destructurer`, `function_profile`, `path_storage`, `ssh_cache`, `sql_test_backends`, `storage_hierarchy` (the former grab-bag `dev/developer.rst` was flattened into those standalone pages, keeping its `.. _…:` anchor labels); `recipes/` holds `files_and_paths`. `docs/figures/` holds `gen_diagrams.py` plus the three destructuring SVGs it generates — the script builds the depicted layouts in real `ValueMemory` stores so the digest labels in the figures match what `notebooks/Destructuring.ipynb` computes — and the two hand-written Graphviz sources `storage_hierarchy.dot` / `storage_mro.dot` with their rendered SVGs (`dot -Tsvg <src> -o <out>`; these replaced the old `devnotes/storage-hierarchy.{dot,md,svg}`, which was stale from PR #245 — it predated `OperationContext`, the thread-safety mixins, and destructuring becoming default on every value storage), plus `gen_sequence.py`, which emits `storage_sequence.svg` (a destructured save/load through the MRO, showing the per-entry lock scopes) and `cache_sequence.svg` (cache miss/hit around the two-phase save) — its panels are transcribed from instrumented traces, not from reading the code. Every figure SVG is checked in rather than rendered at build time because `.readthedocs.yaml` declares no `apt_packages`, so `dot` cannot be assumed on the builder. The HTML theme is `shibuya`, skinned solarized-light/dark with the green accent via CSS custom properties in `docs/_static/custom.css` (which also keeps the "on this page" rail in-flow down to 720px-wide viewports and sets an 18px base font); the figure palette in `gen_diagrams.py` is the matching solarized-light set, so retheming the docs means updating both and rerunning the generator. `docs/notebooks/` is **symlinks** into `../../notebooks/` — all twelve entries, and all twelve are in the toctree (`Caches`/`TransferWorkflow` added by PR #839, `FiveMinuteTour` by PR #841, `Destructuring` by PR #844, `Files`/`PathsInContainers` by PR #797); the `rendernb.yml` workflow re-executes `notebooks/*.ipynb` in place when a PR carries the `rendernb` label.
-
-
-- `notebooks/` — usage examples (`FiveMinuteTour`, `GettingStarted`, `Caches`, `CacheStack`, `Destructuring`, `StorageBackends`, `SecureStorage`, `ConcurrentExecution`, `ExtraMethods`, `Files`, `PathsInContainers`, `TransferWorkflow`); all twelve are executed by `tests/integration/test_notebooks.py`, which since PR #839 parametrises over `sorted(notebooks/*.ipynb)` rather than a hand-maintained list, so a notebook added later cannot silently rot out of coverage. Committed **with outputs** — `rendernb.yml` re-executes them in place on a PR labelled `rendernb`, so an edited notebook should be re-run before it lands. `Destructuring.ipynb` embeds the `docs/figures/` figures as **2x PNG** markdown-cell attachments (no display code; PNG because JupyterLab refuses to render `image/svg+xml` attachments) and rebuilds every depicted storage layout in `ValueMemory` so readers can play; its digest outputs match the figure labels by content-addressing. Running `python docs/figures/gen_diagrams.py` regenerates the SVGs **and** refreshes the notebook's embedded PNGs (`refresh_notebook_attachments`, rasterizing via `rsvg-convert` or `cairosvg`); each SVG carries a generated-by comment pointing back at the script.
-- `.github/workflows/` — CI: `tests.yml` (PR sweep across 3.11–3.14 + `sql-backends` job that boots Postgres 16 + MariaDB 11 service containers and sets `FLECHE_TEST_{POSTGRES,MYSQL}_URL`), `ty.yml`, `test-minimum-deps.yml` (PR #645, installs every direct dep at its declared floor via `uv pip install --resolution lowest-direct -e ".[tests]"` and runs the suite — `uv pip install` rather than `uv sync` because the universal lock floats deps up through cross-extra constraints and would mask the real minimums), `benchmarks.yml`/`benchmarks-main.yml`/`updatebenchmarks.yml`, `perf-triage.yml` (PR #628 — Haiku reads the PR diff/description and adds the `benchmark` label when the change touches a hot path — that label is the existing `benchmarks.yml` trigger), `rendernb.yml` (re-executes `notebooks/*.ipynb` on PRs labelled `rendernb`), `release-please.yml`, `pypi-publish.yml` (trusted-publisher upload triggered by `release: published`), `claude.yaml` + `claude_ci_details.yaml` (the latter exposes CI status as a tool the in-PR Claude can call). Releases use **release-please** (`release-please-config.json`, `.release-please-manifest.json`) — release PRs are opened automatically from conventional-commit history on `main`.
+- `docs/` — Sphinx;
+  `docs/digests/digest_equivalence` covers stdlib types, while `numpy`,
+  `pandas` and `ase` each get a standalone page documenting how the sister package digests and stores its types, collected under `docs/plugins.rst` together with the entry-point mechanism (`docs/digests/entry_points.rst`).
+  `docs/figures/` SVGs are checked in (the RTD builder has no `dot`), and `gen_diagrams.py` also refreshes the PNGs embedded in `notebooks/Destructuring.ipynb`.
+  `docs/notebooks/` is symlinks, so a new notebook needs one.
+- `.github/workflows/` — `test-minimum-deps.yml` uses `uv pip install --resolution lowest-direct` (not `uv sync`, whose lock floats deps up) in a venv pinned to the `requires-python` floor — keep the pin in sync.
+  `perf-triage.yml` adds the `benchmark` label that triggers `benchmarks.yml`;
+  `rendernb.yml` re-executes notebooks on the `rendernb` label.
+  `ci-failure-summary.yml` triages every failed or timed-out run of the workflows in its `workflows:` list, bot-triggered runs included;
+  the workflow downloads the failed-job logs, a Claude confined to Read/Grep/Glob inside that directory (no shell, no network, no GitHub token) writes the summary, and the workflow posts it — a PR comment, or an issue when no PR is found;
+  it is shared with landau and assyst, and only its `workflows:` list may differ between the repos — keep the rest portable.
+  The in-PR Claude app can't push under `.github/workflows/`;
+  those edits need a maintainer.
 
 ## Design themes / open scope (issue tracker)
 
-Cheat sheet of what's been considered. Issue numbers are the entry points — fetch them before re-litigating.
-
-**Active design themes**
-
-- **Cache thread-safety / concurrency** (umbrella #444). Enabling refactor #569 is **fully landed** (PRs #601, #604, #622): `BaseCache(OperationContext)` and `Cache(PerKeyLockMixin, BaseCache)` — lock mixins now attach at the cache layer too. Storage layer was already thread-safe (per-key locks; #213, #449 closed). Cache-level races whose **fixes landed**: #217 (back-fill via PR #629, issue closed), #452 (transfer contains→save TOCTOU via PR #630, issue closed), #485 (in-flight dedup window via PR #627, issue closed). #451 (redigest atomicity) — PR #631 shipped the cross-key lock but the **issue is still open** pending follow-up review; cite the PR, not "#451 closed". Still open: `gc` #450, `expand` lock scope #453. (Wrapper check→execute→save #448 closed not-planned.) `BackgroundSaveMixin` (#447) is the planned vehicle for moving disk I/O off the hot path while `save()` keeps returning a key synchronously.
-
-- **Performance hot-spots** (#625, #440). One open digest hot-spot: `_digest_bytes` returns hex-encoded bytes that double parent SHA256 input at every nesting level — fix needs a `hash_version` bump + `Cache.redigest` migration. BLAKE3 tree-hashing was the structural alternative; the hash-function recon issue (#614, **closed 2026-06-02**) concluded with **blake2b(digest_size=32)** as the cheaper migration (stdlib, ~35-40% faster on tree workloads, 64-char hex preserved so `DIGEST_LENGTH` / SQL schema / `D()` pass-through all stay put). #615 is the open Option-A switchover; semver-breaking (invalidates persistent keys; users run `redigest()` once on upgrade). `Perf audit:` issues are refreshed periodically — check the latest one (currently #625, refreshed 2026-08-20) for current numbers; previous audits #527 (2026-05-28), and the older ones it supersedes, are closed. The 2026-06-11/18/25 runs all pin PR #622's cache-layer `PerKeyLockMixin` double-lock penalty (×1.54–2.0 on memory-backend miss/save across all data_heavy workloads — hit/contains unchanged); the storage-layer side of the same double-lock motivated the `init=False, hash=False` storage-dict option in #634's review, which the `__init_subclass__` guard in PR #683 sidestepped without addressing the perf side, so the double-lock cost is still open. The 2026-06-18 run's ×13 H5+Sql data_heavy miss spike did **not** recur on 2026-06-25 (7.8 ms vs 8.3 ms) — confirmed I/O jitter, not a code regression — but `BagOfHoldingH5File` still pays a structural ×5 over `PickleFile` on save (full HDF5 file open/close per `put`/`get`); fix candidates are h5py SWMR / pooled file handles in `bagofholding_file.py`. Hot-spot #2 from earlier audits (per-element `sha256()` allocation in recursive iterables/dicts) was retracted on review — the per-element context is load-bearing for the Merkle-tree property and has no cheap fix. SQL evict hot-spot from the 2026-05-21 audit was resolved by PR #535 (bulk DELETE in place of ORM materialisation), and the earlier BagOfHolding double-open by PR #616.
-
-  Two long-open perf PRs, unmerged — check before duplicating. **Draft PR #786** (opened 2026-07-23) already implements the pooled-file-handle candidate above: a process-wide cache of read-only `h5py.File` handles (`_BagHandleCache` — bounded MRU of 32, `(inode, mtime_ns, size)` stat-signature invalidation, `locking=False`, writers close the cached handle under a per-bag lock) takes multi-bag `contains` from 240 µs back to ~29 µs (the pre-#746 per-key baseline); `evict` is deliberately untouched (structurally must pay filelock + HDF5 write open). Cold `list()` over many bags is the remaining cost — the PR body enumerates the options (per-bag key-list cache, persistent index) without committing to one.
-
-  **PR #804** (opened 2026-07-31) drops the `SizeLimitedCache(max_size=10)` config from `benchmarks/benchmark_integration.py`: uniform-random eviction under the 60 call records that config accumulates across the three benchmarked functions meant most "hit"-phase samples were silently re-measuring misses — hit-phase numbers for that config in older `results.csv` runs are unreliable; the surviving `max_size=100` config never evicts.
-
-- **Distributed / remote caching** (#552; #551 **landed**). `SshCache` refuses `Path` values outright (`RemotePathUnsupported`, a `SaveError` subclass so a path argument degrades to a locally-computed digest-only reference and a path result becomes `Rejected`) — a pickled `Path` is only its string, so the server was resolving it against its own filesystem and filing records under keys no client recomputes. **#829** tracks making them actually work: run the path→blob reduction client-side (the blobs' `__digest__` already matches the `Path` digest arm) plus one new unmended `load_value` verb. Still open: #552 — a `TieredValues` + `GlobusValues` cold tier for HPC value blobs that `Cache.query()` never touches, only `Cache.load_value()` on a hot miss.
-
-- **Config redesign** (#568). Next-generation TOML/YAML schema with top-level `value`/`call`/`stash`/`metadata` namespaces and cross-file named references. Supersedes the just-landed merged-discovery model (PR #553) once the schema firms up; expect a `hash_version`-style migration story.
-
-- **Path / file handling** (#516, #517, #522, #33). Pushing toward first-class `Path` support where files are transparently stashed and restored. The main implementation is in flight as **PR #797** (the `temppath` feature branch, stacked on the landed two-phase save #793, open since 2026-07-27): files/directories are stored by *content* (`PathValueMixin` converts them to `FileBlob`/`DirectoryBlob` records over content-addressed `bytes` blobs, wired into every default value storage; identical bodies dedupe) and cache hits rematerialize them as `TempPath`s — `Path` subclasses whose backing temp tree lives while any derived path is referenced; nonexistent paths warn and run uncached (#517); paths are found inside dicts/lists/tuples/dataclasses/attrs at any depth. `isolate=True` removal is in flight via PR #523 (closes #522).
-
-- **Query expressiveness** (#87, #105, #82). Intent: merge `load`/`query`, add wildcard semantics, possibly dump non-simple metadata into value storage so call storage stays `dict[str, dict[str, Digest]]` while tags stay equality-queryable.
-
-- **Eviction strategies / GC** (#161, #6). Size/age/LRU policies and a real GC for orphan values are open. GC was explicitly deferred from initial release pending real-world orphan counts.
-
-- **Digest correctness / extensibility** (#333). #469 closed by PR #651 (built-in type objects now digest by qualified name, restricted to `__module__ == 'builtins'`; dataclass *classes* fall through to `Indigestible` instead of crashing on missing field defaults). Planned refactor moves built-in type handlers into an internal dispatch registry that mirrors the user `Hook` list.
-
-- **Open refactor proposals** (small, well-scoped — no PRs yet).
-
-  - 2026-06-05: #639 split `make_wrapper`'s ~100-line factory (digest-arg expand / lookup-key derive / `_in_flight` dedup / `pre`+exec+`post` / `Future` callback / `isolate` chdir) into named pieces.
-
-  - 2026-06-26: #688 factor the `with self._operation_context(key): …` wrapping out of every per-key `Cache` method. (#687 landed as PR #750, #686 as PR #757 — both listed below.) (#660 landed as PR #794 — listed below.)
-
-  - 2026-07-03: #708 cache-side mirror of #660 (now landed as PR #794) — a `@register_cache` decorator so `cache_from_config` stops hand-dispatching on `pool`/`type="ssh"`/`max_size`/etc.; #709 collapse `PickleFileBackend.with_pickle` / `with_cloudpickle` / `with_dill` into a serializer registry (**PR #881 in flight**, opened 2026-08-21: a `serializer: str = "pickle"` field + `register_serializer(name, loader)` / `with_serializer(name, ...)`, the three classmethods kept as shims, `to_config()` reads `self.serializer` instead of parsing `dumps.__module__`); #710 reshape `SizeLimitedMixin` as a `CacheWrapper` so it composes with `CacheStack`/`ReadOnlyCache` (today it's a `BaseCache` mixin and only pairs with `Cache`); #711 consolidate the `Cache.redigest` and `CallStorage.transform` re-keying templates.
-
-  - 2026-07-09/10: #737 collapse the parallel `_REMOTE_METHODS` (server) and `_CLIENT_METHODS` (client) registries plus the seven `SshCache` forwarder stubs into one shared RPC-method inventory; #739 consolidate the two `_DESTRUCTURERS` predicate walks (`DestructuringMixin.save` and `_intern_rec`) into one lookup. (#738 landed as PR #763, #740 as PR #784 — both listed below.)
-
-  - 2026-07-17: #760 extract per-key vs multi-bag layout strategy from `BagOfHoldingH5FileBackend` — since PR #746 `bagofholding_file.py` selects between two disk layouts via an `if self.prefix_length == 0` branch re-spelled across `_path`/`_lock_path`/`_contains`/`_evict`/`list`; proposal replaces the fivefold branch with a `_Layout` strategy so future layouts (#748's `refix`/`consolidate` invariants included) compose without widening the `elif` chain. #761 unify `Cache` and `_MultiCache` fan-out via a shared `_sources()` hook — `Cache.expand`/`_shrink` and `_MultiCache.expand`/`_shrink` are structurally the same "gather non-misses, combine" shape written twice; composes with #688 and #708. #762 extract a shared "atomic check-then-save" primitive — `BaseCache._transfer_one` (PR #630) and `CacheStack._backfill` (PR #629) close the same per-key TOCTOU with near-identical bodies; proposal extracts a `_locked_save_if_absent` template so `BackgroundSaveMixin` (#447) inherits the concurrency-safe shape. (#759 landed as PR #803 — listed below.)
-
-  - 2026-07-24: #788 unify the lookup-digest recipe across `Call`, `DigestedCall`, and `LazyCall` — each independently reconstructs a stub `Call` (arguments-as-pairs, no metadata, no result) to hash, with the "must hash identically" invariant maintained only by comments; proposal extracts free `_lookup_digest`/`_full_digest` functions so drift becomes a signature mismatch rather than a silent cache-miss. #789 split `caches.py` (1019 lines, largest module) into a `caches/` subpackage by concern (`base`/`simple`/`wrappers`/`multi`/`size`); kills the `caches ↔ config` cycle already documented by `BaseCache.from_config`'s lazy import and stages ground for #710/#761/#708. #790 introduce a `_put_upsert` primitive so `CallMixin.save` stops doing `contains` → `evict` → `put` (three backend round-trips) on every save — `Sql.save` already fully overrides for this reason and `SshCache` will want the same; proposal adds a `_save_call(call, key)` primitive so `Sql` drops its override and network-bound backends have a clean extension point. #791 registry-driven backend fixtures + shared test helpers — replaces the parallel per-backend if/elif ladders in `tests/fixtures.py` and `regression/test_sql_non_sqlite_backends.py`, the ~123 hand-rolled `Cache(ValueMemory({}), CallMemory({}))` sites, the five drifted `PlainValueMemory`/`PlainCallMemory`/`DestructuringMemory` copies, and the four `threading.Event` race-window scaffolds with a `BACKENDS` registry + `mem_cache`/`active_cache`/`make_call`/`blocking_hook_cache` fixtures.
-
-  - 2026-07-31: #809 extract `Cache.gc`'s transitive-closure walk (mark + follow `HasChildDigests.child_digests` + sweep) as a reusable primitive so a future orphan-audit or `TieredValues` cold-tier scan (#552) can reuse the same reachability engine. (#806 landed as PR #858, #807 as PR #864 — both listed below; #808 closed 2026-08-11 as obsolete — its `wrapper.py` half lives under `isolate=`, which PR #523 removes.)
-
-  - 2026-08-07: #832 split `remote.py` (1007 lines) into a `remote/` subpackage by concern (the top module now bundles the wire protocol, `SshCache` client, the `_serve` server, redaction helpers, and the new `_save_value`/`prepare` handlers landed in PR #793); #833 collapse the duplicated `to_config`/`register_storage` boilerplate across every `Value*`/`Call*` backend pair — each concrete class re-declares near-identical `to_config` dicts and applies `register_storage` with a copy of its neighbour's kwargs; #834 turn the `digest._digest_bytes` `match/case` chain into an ordered dispatch table so the `int → Digest → str → …` hot-path ordering is uniform with the third-party `Hook` registry (composes with #333); #835 hoist `_redact_config` / `_redact_url_password` out of `remote.py` into `config.py` since they operate on a `cache_to_config` output (composes with #832).
-
-  - 2026-08-14:
-
-    - #866 `Sql.query`'s client-side `meta_matches` closure is a byte-identical copy of `QueryCall.matches`'s metadata loop — delegate to it (or a shared helper) instead; the exact cross-backend drift #328/#341 set out to close.
-
-    - #867 `benchmarks/utils.py` is a stale fork of `tests/strategies.py` (missing namedtuples, complex numbers, dataclass-type caching) — import the shared strategies so the digest benchmarks exercise the same type distribution as the tests.
-
-    - #868 config discovery hand-rolls Linux-only XDG conventions despite the "OS Independent" classifier — either switch the lowest-priority fallback to `platformdirs` (the only proposal of this batch that adds a runtime dependency) or narrow the classifier; needs a product decision first.
-
-    - #869 a shared `make_memory_cache()` test helper for the ~108 inline `Cache(ValueMemory({}), CallMemory({}))` sites — scoped to `tests/unit/` only (regression tests stay deliberately self-contained); complements #791's backend-family fixtures without overlapping them.
-
-  - 2026-08-21:
-
-    - #883 `DestructuringMixin._raw_sub_digests` hardcodes a `match` over the three built-in `Digested` wrapper types, so a custom subclass registered via `register_destructurer` reports **zero** digest children — `Cache.gc()` can then evict values still reachable only through the custom wrapper (silent data loss on the next sweep) and `count_reuses()` permanently under-counts. Proposal: move the three branches onto the classes as a `child_digests()` hook (next to the existing `_slots`/`_rebuild_*` hooks) so any registered subtype participates automatically. The one real correctness gap in this cohort, not just a cleanup; needs a differential gc test with a custom destructurer — nothing exercises that combination today.
-
-    - #884 sqlite/SQLAlchemy URL handling is hand-rolled twice and has already drifted: `config._rebase_url` leaves `~`-prefixed sqlite paths alone (no `expanduser`) while `storage.sql._coerce_sqlite_url` expands them — end-to-end correctness is an accident of call order (coerce runs second), pinned by no test. Proposal: one shared helper on `sqlalchemy.engine.url.make_url`, with a lazy import guard so parsing a config without a `url` key never needs `sqlalchemy`.
-
-    - #885 companion to #868 — `wrapper.py:_get_working_directory_root` (backs `isolate=True`) hand-rolls `XDG_CACHE_HOME` exactly the way `config.py` hand-rolls `XDG_CONFIG_HOME`. Fix both in one pass (one `platformdirs` introduction, or narrow the OS classifier) — the #868 product decision should be made once, covering both call sites, not twice.
-
-    - #886 `benchmarks/benchmark_storage.py` duplicates its five-op timing harness (~90 lines) between `benchmark_storage_ops` and `benchmark_sql_ops`, and `ValueMemoryRaw` is defined verbatim in two benchmark files; factor a shared timing helper parameterised by a `save` callable and move the raw classes into `benchmarks/utils.py` (pairs with #867's plan to clean up that file).
-
-  - 2026-08-10/12: **Feature requests.** #854 — an opt-in "hard fail on `Indigestible` or argument-stashing errors" mode; the tension is fleche's default "stay out of the way" contract (a fleche-stripped program is semantically identical) versus the cost of only discovering *after* a long run that nothing was cached. #855 — an opt-in `use_dependencies=` decorator kwarg that bakes a `pothenon`-parsed dependency tree into the lookup key (see the [pothenon demo](https://github.com/pyiron/pothenon/pull/36)), so a change in a called function invalidates callers without hand-tagging every layer with `version=`/`hash_code=`.
-
-  - **Bugs.**
-
-    - #826 — `Cache.gc()` can collect the argument values of an in-flight `PreparedCall` because those values were `.stash`'d in `prepare` but the call record isn't filed until the eventual `commit`; a `gc` between the two evicts orphaned reachable values. Same footprint as the previous "abandoned call leaves orphans" observation but with an in-flight window instead of a permanent one.
-
-    - #840 — `BoundWrapper` only survives `ProcessPoolExecutor` under the `fork` start method: `spawn`/`forkserver` workers re-import `__main__` to resolve the submitted callable, which fails for cell-defined functions and any function whose module can't be re-imported. Same root cause as the `ConcurrentExecution.ipynb` breakage on Python 3.14 that commit `6e40105` worked around notebook-side. **PR #887 in flight** (opened 2026-08-22, closes #840): `BoundWrapper.__reduce__` pre-serialises `func` into a standalone bytes payload — plain `pickle` by reference when importable (the common case, no new dependency), `cloudpickle` by value otherwise (clear `TypeError` when cloudpickle is missing) — so the payload survives whichever pickler carries the outer `BoundWrapper`; regression pin in `tests/regression/test_issue_840.py` ships a local closure through a real `spawn`-context pool.
-
-  - **Feature request.**
-
-    - #829 — `SshCache` should support `Path` values by doing the blob conversion client-side (today values travel by cloudpickle, so a `Path` arg ships its path *string*, not its content); PR #828 landed a client-side refusal (`RemotePathUnsupported`) on the `temppath` feature branch (PR #797) — not merged to `main` yet, but the plan is: path *arg* becomes a digest-only reference computed locally, path *result* is `Rejected`, load raises lazily on `.result` only.
-
-- **In-flight PRs (opened 2026-08-17/19, unmerged — check before touching the same files).** A scheduled docs audit opened five PRs fixing inaccuracies in the Sphinx `docs/` pages: #873 (`usage/` tldr/helpers/query), #874 (`installation` + `parallel_execution`), #875 (`digests/`), #876 (`storage/`), #877 (`dev/` — corrects `call_lifecycle.rst`'s abandon-idempotency contract (`abandon` never raises; only a second `commit` does), rewrites `extending_destructurer.rst`'s `Digested` subclass contract around the real `_slots`/`_rebuild_*` hooks, fixes `sql_test_backends.rst`'s MySQL admin-db claim (`_admin_url` drops the database, it doesn't set `mysql`), and adds the missing two-phase-save section to `ssh_cache.rst`). Plus #878 (unit-test coverage: `_close` teardown ladder, `test_load_value` de-overlap). Do not re-audit those `docs/` pages while these are open.
-
-**Decisions already landed**
-
-- `FiveMinuteTour.ipynb` optional-dep sections degrade gracefully (PR #857 for `ase`, PR #862 for `executorlib`): each import is wrapped in `try/except ImportError` with a short "not installed, skipping" message, so `tests/integration/test_notebooks.py` passes under plain `pip install -e ".[tests]"`. The `executorlib` failure (issue #861, closed 2026-08-21) was only unmasked once the `ase` guard let execution proceed past the earlier cell.
-
-- `digest.load_entry_points`'s duplicate-hook log fixed (PR #864, closes #807): the duplicate branch used to scan `_EP_HOOKS` and log once per non-matching hook — never naming the hook that actually wins — and now logs exactly once via a direct `seen_types[hook.type]` lookup, naming the winning source and the ignored entry point.
-
-- `state.get_cache` / `state.get_metadata` collapsed onto a shared `_lazy_default(var, key, loader)` helper (PR #858, closes #806): try the `ContextVar`, on `LookupError` memoise `loader()` into `_DEFAULTS` under `key`. Zero behaviour change — same dict, same clear-to-force-re-read contract the config tests rely on. Direct unit tests in `tests/unit/config/test_config.py`.
-
-- `Runtime` gained `cputime`/`systime` (closes #567), summing `RUSAGE_SELF` + `RUSAGE_CHILDREN` via the stdlib `resource` module so subprocess cost (e.g. shelling out to `git`) is counted; omitted from the metadata dict entirely on platforms without it (Windows). Landed as fields on `Runtime` rather than a separate `Resources` built-in per review on PR #851 — keeps the "how long did this take and how much did it cost" answer in one namespace instead of two. `peak_rss` (proposed in the original issue sketch) was dropped: sampling only at call start/end can't recover a true per-call peak without instrumenting execution, which was ruled out of scope. See the `metadata.py` row above for the pre/post delta mechanics.
-
-- Pickle-family file backends are lock-free since 2.1 (PR #843): `put` writes to a dot-prefixed `uuid4` sibling and `Path.replace`s it into place — atomic on POSIX, no `filelock` files littered per key. `lock_timeout` was moved onto `BagOfHoldingH5FileBackend` (still locks multi-bag files, per-key mode inherits the lock-free path) and `config.storage_from_config` drops the key from pickle-family configs with a `FutureWarning`. Legacy `*.lock` litter in old roots is deliberately not swept — see the `file.py` bullet under Storage layout.
-
-- Value destructuring got a proper docs treatment (PR #844): `docs/storage/destructuring.rst` (prose page: deduplication, `remaining_depth`, when NOT to split), `docs/figures/gen_diagrams.py` (rebuilds `dedup_forest.svg` / `remaining_depth.svg` / `special_cases.svg` from real `ValueMemory` stores and refreshes the notebook's embedded 2x PNG attachments), and `notebooks/Destructuring.ipynb` symlinked into `docs/notebooks/` (executed on the standard `test_notebooks.py` sweep after PR #839).
-
-- Docs Sphinx theme switched from `furo` to `shibuya` (PR #845), skinned solarized-light/dark with a green accent via `docs/_static/custom.css`. Retheming means updating both `custom.css` and the matching solarized-light palette in `docs/figures/gen_diagrams.py`, then rerunning the generator.
-
-- Two-phase save protocol seals a call's identity before its body runs (PR #793, breaking change; released as 2.0.0 / `Release-As: 0.22.0`). `BaseCache.prepare(call) → PreparedCall` is the new admission step: `Cache.prepare` stashes the arguments into `self.values` immediately and hands back a `PreparedCall` whose `commit(result, metadata)` calls `cache.save(self)` on the sealed record, and whose `abandon()` releases without filing (leaving the argument values as content-addressed orphans for the next `gc` — issue #826 tracks the "gc collects in-flight prepared values" gap). `Cache.save` now accepts `PreparedCall | Call`: the `PreparedCall` branch runs `.resolve(self.values)` to store the pending result *without* re-stashing the arguments (a re-stash would be the exact post-mutation keying `prepare` exists to prevent); the plain-`Call` branch keeps the old one-shot `.stash(self.values)` for callers like `Cache.redigest`. `CacheWrapper.prepare` rebinds the inner cache's `PreparedCall.cache=self` so wrapper policy (read-only, filtering, size limits) still governs the eventual commit; `CacheStack.prepare` delegates to `stack[0].prepare` (writes always land on `stack[0]`); `ReadOnlyMixin.prepare` returns a digest-only admission so a wrapped read-only cache still seals the key and lets the body run uncached. Wrapper integration in `wrapper.py`: `prepare` failure falls back to uncached execution with a warning; a `BaseException` from the body triggers `prepared.abandon()` before re-raising; `Future` results still deliver via `add_done_callback`, which abandons on future-`raise`; `None` results / `RefreshingCache` evict paths also abandon. `SshCache.prepare` is one RPC (whole `Call` over, sealed `DigestedCall` back — no `PreparedCall` on the wire); `SshCache.save(prepared)` is two RPCs, `save_value` + `save`, going through the new `remote._save_value` server helper that routes through `cache.prepare(...).abandon()` so wrappers/stacks target the right storage. Read-only remotes short-circuit locally before dispatching. `DigestedCall.result` is now `Digest | None` (`None` for the pending-result state). Regression pins in `tests/unit/call/test_prepared_call.py` (argument-mutation cannot leak into the recorded key; commit/abandon finality; context-manager auto-abandon on exception; save(PreparedCall) never re-stashes; redigest still works via the plain-`Call` overload) + `tests/unit/test_remote.py` (SshCache prepare/save wire split, save_value strict rejection of unstorable results). PR #825 folded in review follow-ups; PR #836 restored the strict "reject unstorable results" contract on `_save_value` and passes an explicit values object to `resolve()`.
-
-- Corrupt-cache silent-skip in `Cache._query` gained direct test coverage (PR #818). `Cache._query` wraps `yield c.fetch(self)` in a `try/except` that logs `"Indicates corrupt cache."` on `fleche.cache` and continues to the next candidate — the one reliability contract in `caches.py` that lacked a direct test before. Added test wraps a real `CallMemory` in a stub whose `query()` yields one `ExplodingDigestedCall` (`fetch` raises) before the real hits, then asserts the good call still comes back and an `ERROR` is logged. Lives in `tests/unit/caches/test_cache.py::test_cache_query_logs_and_skips_calls_that_fail_to_fetch`.
-
-- Every notebook is executed by CI, and every notebook is exposed in the docs (PR #839, follow-ups PRs #830/#831). `docs/notebooks/` gained `Caches.ipynb` and `TransferWorkflow.ipynb` symlinks (both had rotted silently against the value/call storage split — they were in neither the docs toctree nor `test_notebooks.py`); `ConcurrentExecution.ipynb` was already in the docs but not the tests. The `test_notebooks.py` parametrisation flipped from a hand-maintained five-file list to `sorted(NOTEBOOKS_DIR.glob("*.ipynb"))` so a notebook added later cannot silently rot out of coverage. Python 3.14's `forkserver` default broke `ConcurrentExecution.ipynb` (a `forkserver` worker boots a fresh interpreter that imports `__main__` to resolve the submitted function, which cannot see a function defined in a notebook cell); commit `6e40105` pins the notebook to `multiprocessing.get_context("fork")` so it runs on 3.11–3.14.
-
-- `Sql` no longer forces WAL journal mode on a network-filesystem sqlite cache (PRs #820, #822 close #815). `journal_mode` moved out of the per-connect listener into a one-shot `PRAGMA` at engine creation (WAL persists in the db file, so re-setting per-connect was wasted). `_is_network_filesystem(path)` parses `/proc/mounts` on Linux (best-effort — non-Linux, missing `/proc/mounts`, permission failures all report "not network" so a bad check never blocks db creation) and falls back to `DELETE` for `nfs`/`nfs4`/`cifs`/`smb*`/`ceph*`/`glusterfs`/`9p`/`lustre`/`gpfs`/`panfs`/`afs`/`afpfs`. Best-mount-prefix match uses `len(mount_point) >= len(best_match)` (last-wins on ties) so autofs stubs published at the same mount point as the real `nfs` mount detect as `nfs`, not `autofs` (regression from #815's initial fix; pinned by `test_sql_pragmas.py::test_is_network_filesystem_duplicate_mount_point_last_wins`). A warning is logged when WAL is disabled so it's visible in the logs of the (typically-HPC) jobs the fix targets.
-
-- `fleche.toml` relative `root`/`url` values now resolve against the directory containing that file instead of the process CWD (PR #816, closes #810). `config._rebase_config` walks the parsed TOML in `_load_config` before the shallow merge across discovered files and rebases relative `root`/`url` strings onto the declaring file's parent directory. Absolute paths, `~`-prefixed paths, `sqlite:///:memory:`, non-sqlite dialect URLs, `[default].root = true` (walk-stop marker, not a path), and `ssh` `workdir` are all left alone. `root`/`url` passed directly to `cache_from_config`/`storage_from_config` (bypassing config files) still resolve against the CWD. Pinned by direct helper tests plus a two-CWD reproduction of #810 in `tests/unit/config/test_config.py`; USAGE.md documents the new rule.
-
-- `KeyManagement.expand` on `storage/base.py` now owns the `_operation_context` entry, the two length guards, and the `_resolve_prefix` call once; subclasses override only the new `_prefix_candidates(prefix)` hook (default: Python-side filter over `list()`, top-two smallest). `Sql` overrides it with a `SQL LIKE … LIMIT 2` pushdown so `Sql.expand` disappears entirely — PR #803, closes #759. Mirrors the `shrink` split from PR #742.
-
-- Storage backend config dispatch centralised behind `@register_storage` (PR #794, closes #660). Each concrete backend applies `register_storage(name, kind, *, factory=None)` to itself where it is defined (`storage/base.py`); the decorator fills a `(name, kind) → constructor` table that `get_storage_constructor` and `config.storage_from_config` read, and adds the class to `_STORAGE_CLASSES` so `config.storage_to_config` can guard on exact-class registration via `is_registered_storage`. The four previously hand-synced tables in `config.py` (`_STORAGE_NAME_MAPPING`, `_STORAGE_CLASS_TO_NAME`, and the `match` arms in `storage_{from,to}_config`) are gone; `storage_from_config` is now `ctor(**kwargs)` and `storage_to_config` is `s.to_config()` duck-typed. `ValueMemory`/`CallMemory` register via a new `MemoryBackend.from_config` factory (since the runtime `storage` dict is not in the config); the pickle-family classes register three times each via `with_pickle`/`with_dill`/`with_cloudpickle`; `Sql` registers directly since it implements `CallStorage` without going through `StorageBackend`. `register_storage`/`get_storage_constructor`/`is_registered_storage` are re-exported from `fleche.storage`. See the `storage/base.py` row above for mechanics.
-
-- State-default resolution moved from import-time to lazy first-use (PR #799). `state.get_cache()` / `state.get_metadata()` catch `LookupError` on their `ContextVar`s and populate a module-level `_DEFAULTS` dict from `config.load_cache_config()` / `config.load_default_metadata()` on first miss; subsequent accesses reuse the memoised value. `cache()`/`meta()` route through the getters instead of setting a default at import. Clearing `_DEFAULTS` between tests is how a patched `XDG_CONFIG_HOME` propagates. See the `state.py` row above.
-
-- `cache_from_config` grew a `template` shorthand dispatch and `BaseCache.from_config` classmethod (PR #777, closes #732). `template = "memory"|"pickle"|"cloudpickle"|"dill"|"bagofholding_hdf"` expands to a symmetric `values`/`calls` pair (single `root` split into `root/values` / `root/calls` for the filesystem ones); `template = "sql"` pairs a filesystem value backend (`values=`, default `bagofholding_hdf`) with SQL call storage (`url=`, default `sqlite:///root/calls.db`). `read_only`/`max_size` compose with a template; templates nest inside stacks/pools. Anything a template doesn't cover (mixed backends, per-backend options) uses the explicit `values`/`calls` form. `BaseCache.from_config(dict|list)` is the public one-liner that runs the same dispatch from Python (thin wrapper over `config.cache_from_config`; lazy `from . import config` to break the cycle). Full USAGE-side write-up in `agents/USAGE.md`; TOML worked example in `src/fleche/config.py`'s module docstring and `docs/storage/configuration.rst`.
-
-- `_sticky_set` / `_hard_set` `ContextVar` primitives extracted in `state.py` (PR #784, closes #740). `cache()` and `meta()` each used to run their own `token = VAR.set(v); return _StickyContext(VAR, token)` two-liner, and `BoundWrapper.__call__` rolled a manual `try`/`finally` that reset `_METADATA` before `_CACHE` (the reverse-of-set-order convention was undocumented). Now `_sticky_set(var, value)` returns a `_StickyContext` that restores on `__exit__` and stays active when the return value is discarded (the sticky-vs-scoped semantics `cache()`/`meta()` present to callers), and `_hard_set(pairs)` is a `@contextmanager` that always resets in reverse order regardless of exit path — the correctness guarantee `BoundWrapper.__call__` needs when the wrapped function raises. Direct unit coverage in `tests/unit/test_cache_sticky.py` (immediate activation, with-block restore, discard-stays-active, multi-var set, restore on exception, reverse-order reset). No behaviour change — the reset order and sticky/scoped semantics are byte-identical to the pre-PR shape.
-
-- `make_wrapper`'s `_in_flight_lock` swapped from raw `threading.Lock` to `storage.thread_safe._PicklableLock` (PR #778) so the wrapper closure survives cloudpickle-by-value. A cross-process / cluster backend that cannot import the decorated function by reference (rebound to a non-`__qualname__` name, or defined in `__main__` / a notebook) has to pickle the wrapper by value; cloudpickle walks the closure and used to abort on the raw lock with `cannot pickle '_thread.lock' object`. `_PicklableLock` reconstructs a fresh lock on unpickle — correct here since `_in_flight` state is process-local, so a worker starts with its own lock. Regression-pinned in `tests/regression/test_wrap_executor_cloudpickle_lock.py` (deterministic closure check + end-to-end by-value round-trip); docs tip in `docs/parallel_execution.rst` nudges toward module-level decoration for cross-process backends.
-
-- Remote `SshCache` (#551, released 0.15.0): whole-cache forwarding over SSH via cloudpickle RPC, `type="ssh"` config, `workdir` option. Server is `python -m fleche remote --serve [--cache NAME]`, dispatched via the `__main__.py` argparse subcommand router added in PR #597 — replaces the old `python -m fleche.remote` form which triggered a `runpy` double-import warning.
-
-- `OperationContext` extraction + `BaseCache(OperationContext)` lands `#569` over PRs #601 (intent kw-only), #604 (`OperationContext(ABC)` root + lock-mixin reparent), #622 (`Cache(PerKeyLockMixin, BaseCache)`, `CacheStack(PerKeyLockMixin, _MultiCache)`). Mechanics in the storage/base.py and caches.py Quick Reference rows.
-
-- `CachePool(ReadOnlyMixin, _MultiCache)` — a read-only unordered collection of caches (PR #689). Extracted the `CacheStack` read fan-out into a shared `_MultiCache(BaseCache)` base (`_first_hit`/`_collect`/`_foreach` + `contains`/`load_value`/`expand`/`_shrink`/`_query`) so `CacheStack` and `CachePool` share one implementation. `save`/`evict` raise `Rejected`; config dispatches `{"pool": [...]}` alongside the existing list→`CacheStack` and `type="ssh"`→`SshCache` paths. Pinned in `tests/unit/caches/test_cache_pool.py`.
-
-- Cache-level race fixes on top of #569: #217 → PR #629, #451 → PR #631, #452 → PR #630, #485 → PR #627. Regression-pinned in `tests/regression/test_issue_{217,451,452,485}.py`; concurrency stress tests share `run_workers()` from `tests/fixtures.py` (PR #633).
-
-- Digest dispatch grew a `builtins`-type arm and a `not isinstance(value, type)` guard on the dataclass/attrs arms so `digest(int)` / `digest(SomeDataclass)` (the class object) stop raising — PR #651, closes #469.
-- `digest()` grew a `subprocess.CompletedProcess` arm (args + returncode + stdout + stderr) so functions wrapping command-line tools hash without a user hook — `run()`'s result is neither a dataclass nor iterable, so it was `Indigestible` before. Purely additive (those values raised previously), so no `hash_version` bump. Pinned in `tests/unit/digest/test_digest.py::test_completedprocess_*`; `notebooks/Files.ipynb` used to register this by hand via `add_hook` and no longer does.
-
-- `digest()` grew explicit `pd.DataFrame` / `pd.Series` / `pd.Index` arms so pandas inputs hash by content (columns/name + dtype + index + `hash_pandas_object`), not by the column names yielded by `iter()` — PR #675. Silent change with no `hash_version` bump (previous pandas cache entries are now unreachable). Pinned in `tests/unit/digest/test_digest.py::test_pandas_{dataframe,series,index}_hashes_by_content`.
-
-- `SizeLimitedMixin` swapped its raw `threading.RLock` for `_PicklableRLock` so `SizeLimitedCache` survives `pickle.dumps` (PR #664, closes #663).
-
-- `MetaData.keys` is uniformly a `@property` across every built-in (`Runtime`/`Environment`/`Git`/`Tags`) instead of the prior mix of class-level dict attributes for the zero-arg three plus a property for `Tags` (PR #690, closes #637). The abstract-property-overridden-by-class-attribute smell on the ABC is gone. PR #763 (closes #738) then single-sourced the static-schema built-ins by moving the shared schema to a `_keys: ClassVar[dict[str, type]]` class attribute on the ABC (default `{}`) with `MetaData.keys` a concrete property returning `self._keys`; `Runtime`/`Environment`/`Git` now declare `_keys` once (dropping their per-class `keys` override), while `Tags` keeps overriding `keys` directly since its schema is per-instance. Drift guard: `tests/unit/metadata/test_metadata.py::test_builtin_metadata_pre_post_keys_match_schema` asserts `set(pre_output) | set(post_output) == set(cls._keys)` for each of the three static built-ins. `name` is still set by `@configurable` (`Runtime`/`Environment`/`Git`) or as a manual dataclass attribute (`Tags`) — unchanged.
-
-- `Cache.redigest` test coverage gaps 2-5 closed by PR #706 (closes #618). Multi-call scope pins that only the changed call is touched; idempotency pins that a second `redigest()` on an already-consistent cache is a no-op; error resilience pins the current partial-migration behaviour as intended (failure mid-loop leaves already-processed calls migrated, not rolled back); file-backed coverage adds a `file_cache`-fixture test. Gap 1 was closed earlier by PR #619.
-
-- `MemoryBackend.__init_subclass__` now raises at class-definition time when a frozen-dataclass subclass omits `__hash__ = object.__hash__` (PR #683, closes #634). Closes the silent `TypeError: unhashable type: 'dict'` footgun that bit a downstream benchmark when `@dataclass(frozen=True)` regenerated `__hash__` on a subclass and the regenerated hash tripped over the unhashable `storage: dict` field inside `PerKeyLockMixin._per_instance_locks[self]`.
-
-- `KeyManagement.evict`/`contains` route through `_normalize_key` (PR #693, refs #636). The inline `if len(key) < DIGEST_LENGTH: expand()` / `Digest`-wrap conditionals on both methods are gone — a future `_normalize_key` override now affects all three of `evict`/`contains`/`load` consistently. `contains` keeps its `try: normalize; except KeyError: return False` shortcut.
-
-- `storage.base._resolve_prefix` grew a `dedupe: bool = False` kwarg and absorbed `caches.py`'s `_combine_expand` (PR #734, closes #661). `KeyManagement.expand`/`Sql.expand` call it as before (`dedupe=False`, ≤2 pre-sliced candidates); `Cache.expand`/`CacheStack.expand` now call it with `dedupe=True` instead of the deleted cache-layer duplicate. The richer `AmbiguousDigestError` message (`"...expands to: [...]; need at least N characters."`) is now shared by both layers.
-
-- `storage.base._apply_shrink(shrink_many, keys)` shares the empty-keys guard and single/tuple unwrap between `BaseCache.shrink` (cache layer) and `KeyManagement.shrink` (storage layer) — each layer keeps its own `shrink()` docstring and `_shrink` batching strategy, only the boilerplate is deduplicated (PR #742, closes #662).
-
-- `BagOfHoldingH5FileBackend` gained an optional `prefix_length: int | None = None` for HDF5 multi-bagging (PR #746, closes #556): keys sharing the first `prefix_length` characters are multiplexed as sibling groups (named by the full key) into one `root/{prefix}.h5` file, addressed via bagofholding 0.1.12's `file.h5/group` path syntax. Single-level fixed split only; `prefix_length=0` is one-file-per-key behaviour and `prefix_length=None` infers from files already in `root` (empty root → the default `2`). PR #749 flipped the default from `None`-then-`0` to `2`, alongside `DestructuringMixin.remaining_depth`'s default flip from `0` to `1` (scalars now inline into their parent container instead of splitting to one entry per leaf) — pass `prefix_length=0` / `remaining_depth=0` to restore the old layouts.
-
-- `BagOfHoldingH5FileBackend` gained `refix(n)` (copy every entry into a new `prefix_length` layout, returning the re-fixed storage — target must be an explicit int, `0` = per-key; resumable, entries already in the target layout skipped) and the `consolidate(root, n)` classmethod (repair a mixed-layout root by refixing every non-`n` layout it finds to `n`), plus a `check_consistency` `InitVar` on `__post_init__` that raises `ValueError` when the configured `prefix_length` doesn't match the layout of files already in `root` — skippable via `check_consistency=False`, which then requires an explicit `prefix_length` and makes the instance blind to all other layouts' files (PR #748, released 0.20.0). See the `bagofholding_file.py` storage-table row for how the pieces compose.
-
-- In-process `_shrink` implementations (`Cache._shrink`, `_MultiCache._shrink` shared by `CacheStack`/`CachePool`, and `CacheWrapper._shrink`) now call the inner layer's `_shrink` directly instead of its public `shrink` (PR #750, closes #687). `_shrink` already returns a `tuple[Digest, ...]` unconditionally, so the three sites drop their `if len(keys) == 1: r = (r,)` re-tuple boilerplate. `SshCache._shrink` still keeps its own wrap — it dispatches over RPC to the remote's public `shrink()`, so the wire boundary is the one intentional exception (see `SshCache` bullet above).
-
-- `Digested.sunder` is now a single concrete classmethod on the `Digested` ABC that drives every subclass through three narrow hooks — `_slots(value)` (return `(label, child)` pairs to recurse into, `None` to opt out), `_rebuild_plain(value, labels, children)` (result when no interned child became a back-reference), and `_rebuild_digest(value, labels, children)` (`cls(...)` wrapper when at least one did) — instead of each `DigestedIterable`/`DigestedDict`/`DigestedFields` reimplementing the six-step template (PR #757, closes #686). Behaviour-preserving; `DigestedFields`'s `AttributeError`/`TypeError` fallback surfaces as `_slots` returning `None`, so the two existing direct `sunder` fallback tests (`test_sunder_fallback_on_type_error`, `test_sunder_fallback_on_attribute_error` in `tests/unit/storage/test_destructuring_dataclasses.py`) still cover it unchanged.
-
-- `wrap_executor.submit` binds *any* non-fleche callable (PR #722, closes #691), so nested fleche calls inside a plain outer function still see the active cache/metadata; PR #724 short-circuits when the callable is already a `BoundWrapper` so binding is idempotent.
-
-- `remote._dispatch`'s hand-maintained `if/elif` chain replaced by a `_REMOTE_METHODS: dict[str, _RemoteMethod]` registry (PR #713, closes #638). Each entry pairs a `call(cache, args)` callable with a `void: bool` flag (`True` for `evict`, whose return value is not part of the wire contract); `_dispatch` is now one lookup + call + the `void` check. Single inventory of every method `SshCache` forwards across the wire. Regression-pinned in `tests/unit/test_remote.py` (unknown-method `ValueError`, the registry's key set, and `evict`'s void return surviving even if the underlying `Cache.evict` returned a value).
-
-- `SshCache` `_server_info` handshake redacts credentials before serialising: `_redact_config` walks the `cache_to_config` output and rewrites `secret_key` values to `<redacted>` and any `url` values through `_redact_url_password` (masks the password component). The list-walk / nested-URL composition path a `CacheStack` of SQL-backed caches goes through is regression-pinned in `tests/unit/test_remote.py::test_redact_config_walks_stack_with_nested_sql_url` (PR #729).
-
-- `SshCache`'s eight near-identical `handshake → optional read_only guard → forward RPC` method bodies collapsed behind a `_rpc(name, *args)` dispatcher driven by a `_CLIENT_METHODS: dict[str, _ClientMethod]` registry — the client-side mirror of `_dispatch`/`_REMOTE_METHODS` above (PR #715, closes #685). Each entry carries an `unwrap` callable (fetch a `LazyCall` for `load`, lazily fetch each item for `query`, identity otherwise) and a `write`/`reject_message` pair for the two methods (`save`, `evict`) that must raise `Rejected` locally without an RPC when the remote reports `read_only` — preserves the pre-existing asymmetry where `evict`'s `Rejected` carries a message and `save`'s does not. `_shrink`'s single-vs-tuple unwrap stays local to `SshCache._shrink` — the wire boundary dispatches to the remote's public `shrink()`, not to a local `_shrink`, so the single-vs-tuple contract still has to be observed at that seam (see PR #750 below for the in-process side).
-
-- CI persists the Hypothesis example database as a GitHub artifact, multiplexed with a read-only `GitHubArtifactDatabase`, so a shrunk counter-example survives across runs (PR #668).
-
-- Shrink Template Method (PR #600), `BaseCache.transfer` collapsed onto `QueryIterator.transfer` (PR #598, closes #592), `LazyCall.detach()` (PR #599, closes #586), `@configurable` metadata registry (PR #603) — see Quick Reference for mechanics.
-
-- Storage reorganization (#245/#282) and SQL `CallStorage`/`StorageBackend` split (#547, landed via #548 after #546 reverted): `Sql` implements `save`/`load`/`query` directly, no `StorageBackend`/`put`/`get`.
-
-- SQL evict perf: bulk `DELETE` replaces ORM-materialised loop (#535).
-
-- Hierarchical config discovery (PR #553) — see Quick Reference (`state.py` row) for the merge walk. `[default] root = true` (PR #719) halts the upward walk at that `fleche.toml` (files farther up plus the XDG fallback drop out; closer files still merge on top; ESLint-style opt-in).
-
-- Pluggable metadata `MetaData` ABC + `Environment`/`Git` built-ins (PR #565); `QueryIterator.transfer(target, pop, overwrite)` (PR #566); variadic batched `shrink(*keys)` (PR #577); default-on `QueryIterator.table` index shrink (PR #574).
-
-- Config redesign (#232/#210), `FunctionProfile` consolidation (#461), `DelegatingCache` extraction (#459), stack-traversal helpers on `CacheStack` (#460/#541), and most cache-race fixes (#449, #218, #213-#216) merged.
-
-- Helper-attachment scaffolding consolidated into `_PRE_WRAPPER_SPECS`/`_POST_WRAPPER_SPECS` (#458/#329).
-
-- `load_cache_config` routed through `cache_from_config` so TOML honours `max_size`/`read_only`/list-stack (#409).
-
-- Function-attribute namespace is `.fleche.*` (helpers attached on `wrapper.fleche = SimpleNamespace()`); the broader naming-conflict discussion in #222 is still open but no rewrite is queued.
-
-- Permissive `(*args, **kwargs)` fallback when `inspect.signature` fails on C builtins (PR #559, regression-pinned in `test_builtin_signature.py`).
-
-- Executorlib compat for wrapped functions (#52, closed 2026-05-22): `wrap_executor` lives in `executor.py` and is in `fleche/__init__.py:__all__`.
-
-**Out-of-scope / deferred (do not re-open without reason)**
-
-- Garbage collector for value store (#6) — not for initial release.
-
-- MPI-rank-parallel call caching in core (PR #870, closed unmerged 2026-08-14) — a `fleche.mpi.collective()` helper was built, tested (OpenMPI/mpi4py/executorlib, 2 and 3 ranks), and rejected from core; an addon package (`fleche-mpi` or similar) is the preferred home. The close-out comment on #870 is the reference for whoever builds it. Findings that stand regardless: lookup keys carry no rank, so all N ranks contend for one record — warm runs flip the conventional `[result, None]` return shape (every rank loads rank 0's record), and divergent per-rank hit/miss decisions make some ranks skip the collectives in the body (silently wrong under the eager-buffer threshold, indefinite hang past it). The no-new-code pattern that works today is decorating the *submission site* (not the MPI kernel) so fleche runs exactly once in the serial parent. Branch `claude/fleche-mpi-executor-caching-zxjazw` retains the helper, 13 subprocess-isolated integration tests (worth lifting verbatim), and `docs/mpi_execution.rst`. Two candidate core follow-ups named in the close-out, no issues filed yet: document `wrap_executor`'s cold/warm return-shape asymmetry in `docs/parallel_execution.rst`, and warn there that MPI-parallel tasks run the callable once per rank.
-
-- Optional skip-saving of input arguments (#170), corruption-tolerant loads (#93), method-state restoration (#99), metadata-into-value-storage (#82) — parked for milestone 2.0.
-
-- Refactors flagged `backburner`: `_digest` dispatch registry (#333), `DigestedCall`/`LazyCall` consolidation (#404).
-
-- Terminology shift "cache" → "stash" and unifying "hash"/"digest" on "digest" (#350) targeted for 1.0 but not yet executed.
-
-- "Cache-oriented programming" patterns (#70) remain exploratory.
-
-## PR and Issue notes
-
-If tasked to work in a 'separate issue/PR' keep your detailed response there and only add a quick link to the original
-issue or PR.
-
-## General Instructions
-
-When you cannot complete a task or question because you are missing dependencies fail early and report the errors.
+Map of open design work.
+Issue numbers are the entry points — fetch them before re-litigating.
+This section tracks **current state only**: when a PR merges, move whatever an agent needs to know into the reference sections above and delete its entry here.
+Git history is the changelog — no PR numbers, dates or release versions here.
+
+**Open design directions**
+
+- Concurrency (#444): `gc` #450, `expand` lock scope #453, gc vs writers #826 (see `caches.py` for what is closed);
+  `BackgroundSaveMixin` #447 for off-hot-path I/O.
+- Performance (#625, read its newest comment;
+  #440): raw-bytes digests behind a `hash_version` bump, `blake2b` switch (#615), double cache+storage locking, HDF5 open per access, `Sql` fsync per key.
+  `Sql` call-store size (#1101, measured schema variants in the issue): hex-text digests are stored 2–3× per row;
+  BLOB digests plus composite `WITHOUT ROWID` keys shrink it ~2.3×, with no `hash_version` bump, but existing DBs need a schema version and a copy migration.
+- Cold value tier for HPC (#552).
+- Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
+- Path handling (#522): files are stored by content and restored as `TempPath`s (`storage/paths.py`);
+  open are paths over `SshCache` (refused today) and `PathValueMixin` composed without `DestructuringMixin`, whose blobs `gc` cannot follow.
+- Query expressiveness (#87, #82);
+  eviction policies (#161, #6);
+  digest dispatch registry (#333, #834);
+  enum digests (#1022, `Flag` members currently raise `RecursionError`).
+- Re-keying after a module rename (#942 has a tested recipe).
+- Central SQL call index on HPC (#1047 is the field report and entry point): no compute fallback when the server is down, hosted-server tooling and its config write-back,
+  `autostart` on shared cluster nodes.
+- Destructuring store layout (#1063 is the entry point — read its newest comments before touching `destructuring.py`): per-leaf value files dominate NFS write time.
+  Agreed direction, in order: move destructurer registration to a `destructure` entry point so sister packages can ship destructurers (done), then a size-based split — `should_split` per registration judged against a log2-bytes level on the value backend, monotonic, never measured by speculative pickling.
+  Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
+  whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.
+  Records whose class has pickle hooks are stored whole (no field-level dedup);
+  #1106 tracks getting the dedup back by destructuring along `__reduce_ex__` instead of `fields()`.
+  #1084 (sub-issue) is the mid-term follow-up: destructure pandas and ASE objects along their digest structure instead of the depth-0 stopgap;
+  `Atoms` digests already compose from part digests, a `DataFrame`'s does not (row-wise `hash_pandas_object`), so that side needs a `hash_version` bump + `redigest`, or a wrapper carrying the saved digest (relaxing the `Digested` contract).
+  A 16-store production census (in the thread) supports depth 0 for plain arrays: duplication from inlining is small (≤ ~5 % of reachable store bytes) and sits in small arrays a size threshold would miss, while per-file overhead dominates — except when a large leaf is both a top-level result and nested in another result, which only the size split catches.
+  `Digest` elements stay back-references, so a result that contains a `Digest` as data saves fine but can never be loaded (#1108 is the field report: `.load()` raises `KeyError`, or would silently return the wrong object on a key collision);
+  whether that warrants a private marker type, a save-time refusal or a `str` conversion is undecided — the earlier census argued no caller returns digests as data, which #1108 disproves.
+
+**Known bugs**: #826 gc can still evict a value stored but not yet registered as in flight, or in flight in another process;
+#1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
+#893/#903 multi-bag `filelock.Timeout` under contention;
+#895 cache hits return a plain `Future` (accepted);
+#916 `.query()` with `hash_version=False`/`hash_module=False` (fix on branch `fix/query-hash-flags-916`);
+#918 destructuring ignores digest hooks;
+#1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
+also #790, #218).
+
+**Feature requests**: #829, #854, #855.
+
+**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960, #961;
+`caches.py` #688, #710, #711, #761, #762, #789, #809, #920, #921;
+`config.py` #708, #884, #922;
+`remote.py` #737, #832, #944;
+`digest.py` #834, #923;
+`storage/` #739, #760, #790, #833, #974, #975;
+`metadata.py` #902;
+`query.py` #962;
+tests/tooling #791, #867, #869, #886, #899, #982, #983;
+CI/packaging #900, #945, #946, #947, #976, #985.
+
+**Standing decisions**
+
+- Cache-key-invalidating changes ship without a `hash_version` bump;
+  say so in the commit body and point at `Cache.redigest()`.
+- README's "Thread-Safe" bullet overclaims;
+  ask the maintainer before reopening #950.
+
+**Out of scope / deferred**
+
+- MPI-rank-parallel caching in core (#870): rejected, belongs in an addon;
+  lookup keys carry no rank, so ranks can diverge on hit/miss and skip collectives.
+- Parked for 2.0: #170, #93, #99, #82.
+  `backburner`: #333, #404.
+- Terminology "cache" → "stash" (#350), `.fleche.*` naming (#222), "cache-oriented programming" (#70).
 
 ## Commit messages
 
-Always write commit messages in the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
-format (`<type>[optional scope]: <description>`, e.g. `feat:`, `fix:`, `docs:`,
-`test:`, `chore:`, `refactor:`). This repo's releases are driven by
-**release-please**, which derives version bumps and changelog entries from the
-conventional-commit history on `main` — non-conforming messages are ignored by
-the release tooling. Use `!` after the type/scope (or a `BREAKING CHANGE:`
-footer) for breaking changes.
+Always write commit messages in the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) format (`<type>[optional scope]: <description>`, e.g. `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`).
+This repo's releases are driven by **release-please**, which derives version bumps and changelog entries from the conventional-commit history on `main` — non-conforming messages are ignored by the release tooling.
+Use `!` after the type/scope (or a `BREAKING CHANGE:` footer) for breaking changes — **but never while the project is below 1.0**.
+Release-please turns a breaking marker on an `0.x` version into `1.0.0`, so a change that merely invalidates cache keys would cut the first stable release as a side effect.
+Pre-1.0, such a change is a `fix:` (or `feat:`) whose body explains the invalidation and points at `Cache.redigest()`;
+the version bump is not the place to carry that warning.
 
 ## Commit attribution
 
-When running inside a GitHub Action, the workflow may be authenticated with a
-user PAT (see `.github/workflows/claude.yaml`). Without intervention, any
-commits you create would be attributed to that user. Always attribute your
-commits to the bot identity instead:
+When running inside a GitHub Action, git may be authenticated as someone other than you (`.github/workflows/claude.yaml` authenticates through `claude-code-action`'s OAuth token;
+no workflow carries a user PAT).
+Without intervention, any commits you create would be attributed to that identity.
+Always attribute your commits to the bot identity instead:
 
 ```
 git -c user.name="claude[bot]" \
@@ -415,6 +473,3 @@ Or set the identity once per session:
 git config user.name "claude[bot]"
 git config user.email "claude[bot]@users.noreply.github.com"
 ```
-
-and pass `--author="claude[bot] <claude[bot]@users.noreply.github.com>"` on
-every `git commit`. This applies to amends, rebases, and squash-merges too.

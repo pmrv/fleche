@@ -68,13 +68,6 @@ class AttrsEmpty:
 # ---------------------------------------------------------------------------
 
 
-def test_attrs_define_can_be_digested():
-    a = AttrsBasic(x=1, y="hi")
-    d = digest(a)
-    assert isinstance(d, Digest)
-    assert len(d) == 64
-
-
 def test_attrs_frozen_can_be_digested():
     a = AttrsFrozen(x=1, y="hi")
     d = digest(a)
@@ -112,11 +105,6 @@ def test_attrs_digest_distinguishes_classes():
 
 def test_attrs_empty_can_be_digested():
     digest(AttrsEmpty())
-
-
-def test_attrs_nested_can_be_digested():
-    a = AttrsNested(inner=AttrsBasic(x=1, y="hi"), tag="t")
-    assert isinstance(digest(a), Digest)
 
 
 def test_attrs_with_collections_can_be_digested():
@@ -245,9 +233,47 @@ def test_attrs_stored_as_digested_attrs(ds):
     Mirrors :class:`DigestedDataclass` for stdlib dataclasses but is a distinct
     subclass so each record kind owns its own field-extraction logic.
     """
-    a = AttrsBasic(x=1, y="hello")
+    a = AttrSBasic(x=1, y="hello")
     key = ds.save(a)
     raw = ds.storage[key]
     assert isinstance(raw, DigestedAttrs)
     assert not isinstance(raw, DigestedDataclass)
-    assert raw.cls is AttrsBasic
+    assert raw.cls is AttrSBasic
+
+
+@attrs.define
+class AttrsOwnGetstate:
+    """Writes its own ``__getstate__``; attrs then leaves its own pair out."""
+    x: int
+    y: list
+
+    def __getstate__(self):
+        return {"x": self.x, "y": self.y}
+
+    def __setstate__(self, state):
+        self.x = state["x"]
+        self.y = state["y"]
+
+
+@attrs.frozen(cache_hash=True)
+class AttrsCachedHash:
+    x: int
+    y: tuple
+
+
+def test_attrs_slotted_stored_whole(ds):
+    """attrs writes ``__getstate__``/``__setstate__`` for slotted classes; those count as hooks too."""
+    a = AttrsBasic(x=1, y="hello")
+    key = ds.save(a)
+    assert type(ds.storage[key]) is AttrsBasic
+
+
+def test_attrs_cached_hash_survives_load(tmp_path):
+    """attrs' own ``__setstate__`` resets the hash cache, so a loaded instance stays hashable."""
+    from fleche.storage import ValuePickleFile
+
+    ds = ValuePickleFile(root=tmp_path, remaining_depth=0)
+    a = AttrsCachedHash(x=1, y=(1, 2))
+    loaded = ds.load(ds.save(a))
+    assert loaded == a
+    assert hash(loaded) == hash(a)

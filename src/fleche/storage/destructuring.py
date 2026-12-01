@@ -1,8 +1,12 @@
 import hashlib
+import importlib.metadata
+import logging
+import threading
 from abc import ABC, abstractmethod
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
 import dataclasses as _dataclasses
+import datetime
 from dataclasses import dataclass
 from numbers import Number
 from typing import Any, Callable, Protocol, runtime_checkable
@@ -10,6 +14,8 @@ from typing import Any, Callable, Protocol, runtime_checkable
 from . import base
 from .. import _attrs
 from .. import digest
+
+logger = logging.getLogger(__name__)
 
 
 class Digested(base.ChildItems, ABC):
@@ -34,6 +40,11 @@ class Digested(base.ChildItems, ABC):
         :meth:`_slots`), intern each one, and either return the rebuilt plain value
         (:meth:`_rebuild_plain`, no child became a Digest back-reference) or a *cls*
         wrapper around the interned children (:meth:`_rebuild_digest`, at least one did).
+
+        A child that is itself a wrapper (inlined because it is shallow, but holding a
+        reference further down) counts as a reference too.  That way the wrappers mark
+        exactly the path from the entry's root to each reference, plain subtrees stay
+        plain, and :meth:`mend` only descends where something needs resolving.
         """
         slots = cls._slots(value)
         if slots is None:
@@ -46,7 +57,7 @@ class Digested(base.ChildItems, ABC):
         children, depths = zip(*(intern(v) for v in raw_children))
         depth = 1 + max(depths)
 
-        if all(not isinstance(c, digest.Digest) for c in children):
+        if not any(isinstance(c, (digest.Digest, Digested)) for c in children):
             return cls._rebuild_plain(value, labels, children), depth
         return cls._rebuild_digest(value, labels, children), depth
 
@@ -69,8 +80,9 @@ class Digested(base.ChildItems, ABC):
     def get(storage, key):
         if isinstance(key, digest.Digest):
             return storage.load(key)
-        else:
-            return key
+        if isinstance(key, Digested):
+            return key.mend(storage)
+        return key
 
 
 @dataclass
@@ -82,6 +94,10 @@ class DigestedIterable(Digested):
         # part of the wrapper's identity but invisible in a bare [...] / (...) repr.
         inner = list.__repr__(list(self.items))
         return f"DigestedIterable[{type(self.items).__name__}]({inner})"
+    def __hash__(self):
+        # Forward the hash of the underlying container: if it was a dict key (a
+        # tuple), the wrapper inlined in its place must be a valid key as well.
+        return hash((type(self), self.items))
 
     def underlying(self):
         return self.items
@@ -173,7 +189,9 @@ class DigestedFields(Digested):
     Field values may be replaced by :class:`~fleche.digest.Digest` back-references when
     they are stored independently.  :meth:`~fleche.storage.destructuring.Digested.mend` reconstructs the original instance by
     bypassing ``__init__`` / ``__post_init__``, so ``InitVar`` and ``init=False`` fields
-    (and attrs slots / frozen instances) are all handled uniformly.
+    (and attrs slots / frozen instances) are all handled uniformly.  Classes with their
+    pickle hooks (other than ``object``'s) never reach it: the built-in predicates leave
+    them to be stored whole.
     """
 
     cls: type
@@ -224,6 +242,45 @@ class DigestedFields(Digested):
         return cls(type(value), dict(zip(labels, children)))
 
 
+_PICKLE_HOOKS = (
+    "__reduce_ex__",
+    "__reduce__",
+    "__getstate__",
+    "__setstate__",
+    "__getnewargs_ex__",
+    "__getnewargs__",
+)
+
+
+def _customises_pickling(cls: type) -> bool:
+    """Whether *cls* resolves any pickle hook to something other than ``object``'s.
+
+    That includes the hooks dataclasses writes for frozen slotted classes and attrs
+    for slotted ones: they are not always plain field copies (attrs resets its hash
+    cache in ``__setstate__``), and a field walk plus mend would skip them too.
+    """
+    return any(
+        getattr(cls, name, None) is not getattr(object, name, None) for name in _PICKLE_HOOKS
+    )
+
+
+# A record whose class has pickle hooks is never taken apart: storing its
+# fields and mending through object.__new__ would bypass both __getstate__ and
+# __setstate__.  No destructurer claims it, so it is stored whole and the backend's
+# serializer runs its hooks in both directions.
+
+def _is_destructurable_dataclass(value: Any) -> bool:
+    return (
+        _dataclasses.is_dataclass(value)
+        and not isinstance(value, type)
+        and not _customises_pickling(type(value))
+    )
+
+
+def _is_destructurable_attrs(value: Any) -> bool:
+    return _attrs.is_attrs_instance(value) and not _customises_pickling(type(value))
+
+
 @dataclass
 class DigestedDataclass(DigestedFields):
     """Per-field marker for stdlib :mod:`dataclasses` instances."""
@@ -252,39 +309,9 @@ _DESTRUCTURERS: list[tuple[Callable[[Any], bool], Callable]] = [
     # concern: their mend bypasses __init__ entirely.
     (lambda v: type(v) in (list, tuple), DigestedIterable.sunder),  # noqa: E721
     (lambda v: type(v) in (dict, OrderedDict), DigestedMapping.sunder),  # noqa: E721
-    (lambda v: _dataclasses.is_dataclass(v) and not isinstance(v, type), DigestedDataclass.sunder),
-    (_attrs.is_attrs_instance, DigestedAttrs.sunder),
+    (_is_destructurable_dataclass, DigestedDataclass.sunder),
+    (_is_destructurable_attrs, DigestedAttrs.sunder),
 ]
-
-
-def child_slots(value: Any) -> list[tuple[Any, Any]] | None:
-    """Enumerate the ``(label, child)`` pairs a save would recurse into.
-
-    The read-only half of :meth:`DestructuringMixin._intern_rec`'s dispatch:
-    same leaf rules (numbers / strings / bytes / digests / namedtuples are
-    opaque), same ``_DESTRUCTURERS`` lookup, but it only *reports* the
-    children instead of interning them.  ``None`` means "opaque leaf" — the
-    value has no children a destructuring save would look inside.
-
-    Labels follow the underlying :meth:`Digested._slots`: field names for
-    dataclass / ``attrs`` instances, ``None`` for the positional slots of
-    lists, tuples, and mappings.
-
-    A destructurer registered through :func:`register_destructurer` is only
-    visible here if it is a :class:`Digested` classmethod (i.e. exposes
-    ``_slots``); anything else is reported as an opaque leaf, since there is
-    no way to enumerate its children without also storing them.
-    """
-    if isinstance(value, (digest.Digest, Number, str, bytes)):
-        return None
-    if isinstance(value, tuple) and DestructuringMixin._is_trojan_tuple(value):
-        return None
-    for pred, sunder_fn in _DESTRUCTURERS:
-        if pred(value):
-            owner = getattr(sunder_fn, "__self__", None)
-            slots = getattr(owner, "_slots", None)
-            return None if slots is None else slots(value)
-    return None
 
 
 def register_destructurer(pred: Callable[[Any], bool], fn: Callable) -> None:
@@ -299,8 +326,83 @@ def register_destructurer(pred: Callable[[Any], bool], fn: Callable) -> None:
     (e.g. ``defaultdict`` with a picklable factory) can also be registered
     without conflict.  Call before any :class:`DestructuringMixin` instance is
     used.
+
+    A package should instead list its ``(pred, fn)`` pairs under the ``fleche``
+    entry point ``destructure``; they are registered before the first save.
     """
     _DESTRUCTURERS.append((pred, fn))
+
+
+_ENTRY_POINTS_LOADED = False
+_ENTRY_POINTS_LOCK = threading.Lock()
+
+
+def _load_entry_points() -> None:
+    """Register the destructurers packages declare under the ``fleche`` entry point ``destructure``.
+
+    Each entry point names a list of ``(pred, fn)`` pairs for
+    :func:`register_destructurer`.  Runs once, before the first save of any
+    destructuring store, so how a value is split never depends on what the
+    process happened to import before.
+    """
+    global _ENTRY_POINTS_LOADED
+    if _ENTRY_POINTS_LOADED:
+        return
+    with _ENTRY_POINTS_LOCK:
+        if _ENTRY_POINTS_LOADED:
+            return
+        for ep in importlib.metadata.entry_points(group="fleche", name="destructure"):
+            try:
+                for pred, fn in ep.load():
+                    register_destructurer(pred, fn)
+            except Exception as e:
+                logger.error("Failed to load entry point %s: %s", ep.value, e, exc_info=True)
+        _ENTRY_POINTS_LOADED = True
+
+
+# Leaves that are atomic values rather than containers or opaque objects: depth 0,
+# so they inline into their parent like ints do.  Anything else that no
+# destructurer claims is opaque (depth ∞) and always gets an entry of its own.
+_SCALAR_TYPES = (
+    Number,
+    str,
+    bytes,
+    type(None),
+    datetime.date,  # datetime.datetime too, and pd.Timestamp
+    datetime.time,
+    datetime.timedelta,  # pd.Timedelta too
+    datetime.tzinfo,
+)
+
+# Third-party scalars matched by (top-level module, class name) along the MRO, the
+# way digest._SISTER_PACKAGES does, so fleche never imports numpy or pandas.
+# np.bool_ is not a numbers.Number since numpy 1.20; the other numpy number
+# scalars are, and np.str_/np.bytes_ subclass str/bytes.
+_FOREIGN_SCALARS = {
+    ("numpy", "bool"),  # np.bool_ on numpy 2
+    ("numpy", "bool_"),  # np.bool_ on numpy 1
+    ("pandas", "NAType"),
+}
+
+# Per-type answers for the _FOREIGN_SCALARS MRO walk.
+_FOREIGN_SCALAR_CACHE: dict[type, bool] = {}
+
+
+def _is_scalar(value: Any) -> bool:
+    """Whether *value* is an atomic leaf, inlined like an ``int`` (depth 0)."""
+    if isinstance(value, _SCALAR_TYPES):
+        return True
+    t = type(value)
+    try:
+        return _FOREIGN_SCALAR_CACHE[t]
+    except KeyError:
+        pass
+    result = any(
+        (c.__module__.partition(".")[0], c.__qualname__) in _FOREIGN_SCALARS
+        for c in t.__mro__
+    )
+    _FOREIGN_SCALAR_CACHE[t] = result
+    return result
 
 
 @runtime_checkable
@@ -335,7 +437,8 @@ class DestructuringMixin(base.ValueStorage):
         >>> from fleche.storage.base import ValueMixin
         >>> from fleche.storage.memory import MemoryBackend
         >>> @dataclass(frozen=True)
-        ... class MyValueStorage(DestructuringMixin, ValueMixin, MemoryBackend): ...
+        ... class MyValueStorage(DestructuringMixin, ValueMixin, MemoryBackend):
+        ...     __hash__ = object.__hash__
         >>> vm = MyValueStorage(storage={})
         >>> key = vm.save([1, [2, 3]])
         >>> vm.load(key) == [1, [2, 3]]
@@ -361,14 +464,15 @@ class DestructuringMixin(base.ValueStorage):
 
         depth = float("inf")
 
-        if isinstance(value, (Number, str, bytes)):
+        if _is_scalar(value):
             depth = 0
         elif isinstance(value, (dict, list, tuple)) and not value:
             # empty containers treated like scalars; no point destructuring nothing
             depth = 0
         elif isinstance(value, tuple) and self._is_trojan_tuple(value):
-            # namedtuples break LSP by not accepting a single iterable — treat as opaque scalar
-            pass
+            # namedtuples break LSP by not accepting a single iterable, so they
+            # are never taken apart; inline them whole like any other scalar
+            depth = 0
         else:
             for pred, sunder_fn in _DESTRUCTURERS:
                 if pred(value):
@@ -380,17 +484,17 @@ class DestructuringMixin(base.ValueStorage):
         return super().save(value, key), depth
 
     def save(self, value: Any, key: digest.Digest | None = None) -> digest.Digest:
-        # Empty list/tuple/dict: stored as-is (no point destructuring nothing)
+        _load_entry_points()
+        # The top-level value always gets an entry, so whatever its depth, store
+        # what its destructurer makes of it.  Calling the destructurer directly
+        # skips _intern_rec's second scan of _DESTRUCTURERS.
         if isinstance(value, (list, tuple, dict)) and not value:
-            return super().save(value, key)
-
-        for pred, _ in _DESTRUCTURERS:
-            if pred(value):
-                value_or_digest, depth = self._intern_rec(value, key)
-                if depth < self.remaining_depth:
-                    return super().save(value_or_digest, key)
-                return value_or_digest
-
+            pass  # nothing to destructure
+        elif not (isinstance(value, tuple) and self._is_trojan_tuple(value)):
+            for pred, sunder_fn in _DESTRUCTURERS:
+                if pred(value):
+                    value, _ = sunder_fn(self._intern_rec, value)
+                    break
         return super().save(value, key)
 
     def load(self, key: digest.Digest | str) -> Any:

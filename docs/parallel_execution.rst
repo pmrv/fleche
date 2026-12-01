@@ -53,10 +53,8 @@ automatically, serving cache hits from a pre-completed
 
 Alternatively, use :class:`~fleche.BoundWrapper` when you need explicit
 control over which callable is submitted — for example, to share a single
-bound callable across multiple pools or helper modules.
-``BoundWrapper.bind(func)`` captures the active cache **and metadata** at
-bind time and restores both on every call — including inside worker threads
-— so all tasks write to the same store with the same metadata context:
+bound callable across multiple pools or helper modules (see
+`BoundWrapper — Freezing State for Workers`_ below for the full picture):
 
 .. code-block:: pycon
 
@@ -134,33 +132,55 @@ needed:
    ...
    ...     assert file_cache.contains(heavy_computation.digest(3))
 
-Fleche's pickle-family file storage writes each entry to a temporary file that
-is atomically renamed into place, so multiple workers can safely write to the
-same directory — readers never observe a partially written entry, and no lock
-files accumulate.  (The HDF5-backed ``bagofholding_hdf`` backend mutates its
-shared multi-bag files in place and coordinates those through lock files;
-its per-key mode writes atomically like the pickle family.)
+Fleche's pickle-family and per-key ``bagofholding_hdf`` storage write each
+entry atomically, so multiple workers can safely share a directory with no
+lock files accumulating; see :doc:`dev/storage_hierarchy` for exactly how
+each backend achieves this.
 
 .. note::
 
    With the standard-library ``ProcessPoolExecutor`` (which uses ``pickle``),
-   fleche-decorated functions must be defined at **module level**.  Lambdas and
-   locally-defined functions will raise a ``PicklingError``.
+   fleche-decorated functions must be defined at **module level**.  Lambdas
+   raise ``pickle.PicklingError``; other locally-defined (nested) functions
+   raise ``AttributeError`` — either way, pickling fails and the submission
+   errors.
 
    Third-party executor libraries that use ``dill`` or ``cloudpickle`` for
    serialisation — such as `executorlib <https://executorlib.readthedocs.io/>`_
    or `parsl <https://parsl-project.org/>`_ — do not have this restriction and
    can submit locally-defined functions directly.
 
+   Even with ``fork`` as the start method, a function defined in a REPL or
+   notebook cell (rather than an importable module) can still fail to
+   pickle. This is more likely to bite on macOS, where the standard library
+   has defaulted to ``spawn`` instead of ``fork`` since Python 3.8 (`bpo-33725
+   <https://bugs.python.org/issue33725>`_) — ``spawn`` workers re-import
+   ``__main__`` and hit the same restriction. **Python 3.14 changed the
+   default start method to** ``forkserver`` **on Linux too**, so this is no
+   longer a macOS-only concern. Prefer a module-level function for anything
+   submitted to a process pool.
+
+   fleche's own :class:`~fleche.BoundWrapper` is affected too: today it only
+   survives ``ProcessPoolExecutor`` reliably under the ``fork`` start method,
+   since ``spawn``/``forkserver`` workers re-import ``__main__`` to resolve
+   the submitted callable — this fails for a locally-defined function (`issue
+   #840 <https://github.com/pmrv/fleche/issues/840>`_; a fix is in flight but
+   not yet merged). On Python 3.14, where Linux now defaults to
+   ``forkserver``, pin the fork context explicitly by passing
+   ``mp_context=multiprocessing.get_context("fork")`` to
+   :class:`~concurrent.futures.ProcessPoolExecutor`, as this project's own
+   ``ConcurrentExecution.ipynb`` notebook does.
+
 BoundWrapper — Freezing State for Workers
 -----------------------------------------
 
-:class:`fleche.BoundWrapper` captures the current cache and metadata into
-a picklable callable, so workers automatically use the correct state without
-manual setup.
+See :doc:`/usage/helpers` for the full ``.bind()`` API; this section covers
+the parallel-execution-specific extension to plain functions.
 
-This also works for **plain functions that call fleche-decorated functions
-internally**: the bound state propagates to all nested fleche calls.
+Beyond decorated functions, :class:`fleche.BoundWrapper` also works on
+**plain functions that call fleche-decorated functions internally**: the
+bound cache and metadata propagate to all nested fleche calls, so a worker
+running the plain function needs no setup of its own.
 
 .. code-block:: pycon
 
@@ -259,11 +279,18 @@ automatically:
 - Cache hits (for fleche-decorated callables submitted directly) are served
   from an already-completed :class:`~concurrent.futures.Future` without ever
   touching the executor, avoiding submit/serialise overhead on cached inputs.
-- Cache misses: the args are pre-applied to the wrapper via
-  :func:`functools.partial` and the resulting partial is wrapped in a
-  :class:`~fleche.BoundWrapper`, which is then submitted to the executor with
-  no positional arguments.  The worker invokes ``bound()`` which calls
-  ``partial(wrapper, *args)()`` with the captured cache and metadata context.
+- On a cache miss, the call (with its arguments) is bound to the active
+  cache/metadata and submitted to the underlying executor as normal.
+
+.. note::
+
+   On a cache hit, ``wrap_executor`` always returns a plain
+   :class:`concurrent.futures.Future`, even when wrapping a third-party
+   executor whose own ``submit`` normally returns a different Future
+   subtype. Code that relies on executor-specific Future behaviour (e.g.
+   ``distributed.as_completed``) may see a different type on hits than on
+   misses — tracked in `issue #895
+   <https://github.com/pmrv/fleche/issues/895>`_.
 
 .. code-block:: pycon
 
@@ -314,11 +341,11 @@ payload:
    >>> from executorlib import SingleNodeExecutor
 
    >>> with fleche.cache(file_cache):
-   ...     with SingleNodeExecutor() as executor:
+   ...     with SingleNodeExecutor(max_workers=4) as executor:   # 4 tasks at once
    ...         fleche.wrap_executor(executor)
    ...         future = executor.submit(
    ...             heavy_computation, 5,
-   ...             resource_dict={"cores": 4},   # goes to SingleNodeExecutor.submit
+   ...             resource_dict={"threads_per_core": 2},   # goes to SingleNodeExecutor.submit
    ...         )
    ...         assert future.result() == 125
 
@@ -423,29 +450,23 @@ Known Limitations
 Cache Stampede (Thundering Herd)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Fleche does **not** protect against cache stampedes.  When multiple workers
+Fleche does **not** protect against cache stampedes in general.  When multiple workers
 (threads or processes) call the same fleche-decorated function with identical
 arguments at the same time and the result is not yet cached, all of them will
-experience a cache miss simultaneously.  Each worker then independently
-computes the function and writes the result — wasting redundant work and
-potentially producing inconsistent call metadata (e.g. ``Runtime`` values will
-differ between the duplicate records).
+experience a cache miss simultaneously.  Each worker computes and writes to
+the same key independently — the final stored record reflects whichever
+write lands last, including its ``Runtime`` metadata, discarding the others.
 
-The root cause is that there is no reservation mechanism between the cache
-miss check and the cache write in ``wrapper.py``.  A correct fix would require
-pre-allocating a "pending" slot in the cache so that other workers can detect
-the in-flight computation and wait, rather than starting their own.
-Implementing this correctly is non-trivial: it requires key-scoped locking,
-timeout handling for stale allocations (e.g. if the computing worker crashes),
-and cross-process coordination for file- and SQL-backed stores.  This is
-currently out of scope.
+There is currently no reservation mechanism between the miss check and the
+write, so this isn't planned as a near-term fix — see workarounds below.
 
 .. warning::
 
    If you submit many workers with the same arguments before the first result
    is cached, all workers will compute the function.  The last writer wins for
-   the stored value, but **no data is lost or corrupted** — subsequent calls
-   will hit the cache normally.
+   the stored call record, but **no data is lost or corrupted** — subsequent calls
+   will hit the cache normally.  Values are content-addressed, so a value
+   already stored is not written again.
 
 **Practical workarounds:**
 

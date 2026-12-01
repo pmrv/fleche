@@ -1,5 +1,6 @@
 import bisect
 import contextlib
+import importlib
 import logging
 
 from abc import ABC, abstractmethod
@@ -13,10 +14,19 @@ logger = logging.getLogger("fleche.storage")
 
 StorageKind = Literal["value", "call"]
 
-_STORAGE_CONSTRUCTORS: "dict[tuple[str, StorageKind], Callable[..., Any]]" = {}
+_STORAGE: "dict[tuple[str, StorageKind], tuple[str, Callable[..., Any] | None]]" = {
+    # SQLAlchemy is slow to import, so fleche.storage.sql is imported only when
+    # a config asks for it; until then its slot holds no constructor.
+    ("sql", "call"): ("fleche.storage.sql.Sql", None),
+}
+"""The registry: ``(name, kind)`` to the qualified name of the class that holds
+it, and the constructor to call.  Classes are named rather than kept so that a
+re-imported module can register its classes again.
+"""
 
-_STORAGE_CLASSES: "set[type]" = set()
-"""Every class passed to :func:`register_storage`, exactly (not subclasses)."""
+
+def _qualified_name(cls: Any) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
 
 
 def register_storage(
@@ -61,17 +71,30 @@ def register_storage(
     *cls* is intentionally untyped (``Any``): most registrants are
     ``StorageBackend`` subclasses, but ``Sql`` implements ``CallStorage``
     directly and registers here too.
+
+    Raises:
+        ValueError: when another class already holds ``(name, kind)``,
+            including a built-in backend that is imported lazily (``"sql"``).
     """
     def decorator(cls: Any) -> Any:
-        _STORAGE_CONSTRUCTORS[(name, kind)] = factory if factory is not None else cls
-        _STORAGE_CLASSES.add(cls)
+        owner = _qualified_name(cls)
+        held, _ = _STORAGE.get((name, kind), (owner, None))
+        if held != owner:
+            raise ValueError(f"{name!r} {kind} storage is already registered to {held}")
+        _STORAGE[(name, kind)] = (owner, factory if factory is not None else cls)
         return cls
     return decorator
 
 
 def get_storage_constructor(name: str, kind: StorageKind) -> "Callable[..., Any] | None":
     """Look up the registered constructor for ``(name, kind)``, or ``None`` if unregistered."""
-    return _STORAGE_CONSTRUCTORS.get((name, kind))
+    if (name, kind) not in _STORAGE:
+        return None
+    owner, constructor = _STORAGE[(name, kind)]
+    if constructor is None:
+        module, _, qualname = owner.rpartition(".")
+        constructor = getattr(importlib.import_module(module), qualname)
+    return constructor
 
 
 def is_registered_storage(cls: type) -> bool:
@@ -82,7 +105,7 @@ def is_registered_storage(cls: type) -> bool:
     ``storage_to_config`` refuses it rather than silently round-tripping it
     back as the parent.
     """
-    return cls in _STORAGE_CLASSES
+    return any(owner == _qualified_name(cls) for owner, _ in _STORAGE.values())
 
 
 class SaveError(Exception):
@@ -91,6 +114,27 @@ class SaveError(Exception):
 
 class AmbiguousDigestError(ValueError):
     pass
+
+
+class CorruptEntry(KeyError):
+    """An entry whose stored bytes are positively known to be damaged.
+
+    Raised by a backend's ``get`` only on a structural signal that the bytes
+    are not what any writer produced — a truncated pickle, a malformed
+    signature, a broken gzip stream — never on an error that could also hit
+    an intact entry (a locked or briefly unreachable file, a missing module
+    or package version).  :meth:`ValueMixin.load` evicts such an entry, so
+    the next save, in any process, writes it again.  Reads as a miss.
+    """
+
+
+class UnverifiedEntry(KeyError):
+    """An entry that is present and intact, but this storage cannot verify it.
+
+    E.g. a pickle signed with a key the storage does not hold, or altered
+    behind its signature.  It reads as a miss like any ``KeyError``, but is
+    never evicted or rewritten: it may be another key holder's valid value.
+    """
 
 
 class Intent(StrEnum):
@@ -325,7 +369,15 @@ class StorageBackend(KeyManagement):
     """
 
     @abstractmethod
-    def put(self, value: Any, key: Digest) -> Digest: ...
+    def put(self, value: Any, key: Digest) -> Digest:
+        """Write *value* under *key*, replacing any entry already there.
+
+        Must be atomic with respect to ``_contains`` and ``get``: until the
+        entry is complete they see the previous state, never a partial one —
+        also if the process dies mid-write; :meth:`ValueMixin.save` skips keys
+        ``_contains`` reports.  If the value cannot be serialised, raise
+        :class:`SaveError` and leave no entry under *key*.
+        """
 
     @abstractmethod
     def get(self, key: Digest) -> Any: ...
@@ -340,46 +392,32 @@ class StorageBackend(KeyManagement):
 
 
 class ChildItems(ABC):
-    """A stored record that holds other stored entries in child slots.
+    """A stored record whose slots hold other stored entries.
 
-    Both mending layers wrap a value in a record of their own — the
-    :class:`~fleche.storage.destructuring.Digested` wrappers a destructuring
-    save writes, the :class:`~fleche.storage.paths.FileBlob` /
-    :class:`~fleche.storage.paths.DirectoryBlob` a path save writes — which
-    makes each such record a *node* in the value store's reference graph
-    rather than a leaf.  Its children then get asked about from more than one
-    place: the load side walks them to put the value back together, and the
-    reference walks behind :meth:`~fleche.caches.Cache.gc` and
-    :meth:`~fleche.storage.destructuring.DestructuringMixin.count_reuses` walk
-    them to find the record's outgoing edges.
-
-    Answering that question once per *reader* is what let ``gc`` destroy stored
-    paths: the blobs described their children to the loader and to nobody
-    else, so the sweep saw leaves, judged the content bytes unreferenced, and
-    reclaimed them out from under the records still pointing at them.  A
-    record declares its children **here, once**, and every reader goes through
-    this interface — so a new record type joins the reference graph by
-    implementing :meth:`child_items`, and cannot join it halfway.
+    Loading mends a record from its children.  :meth:`~fleche.caches.Cache.gc`
+    and :meth:`~fleche.storage.destructuring.DestructuringMixin.count_reuses`
+    follow :meth:`child_digests` to find the entries it references.  A record
+    type takes part by implementing :meth:`child_items`.
     """
 
     @abstractmethod
     def child_items(self) -> "Iterable[tuple[Any, Any]]":
-        """``(label, child)`` for every child slot this record holds.
+        """``(label, child)`` for every slot of this record.
 
-        *label* is whatever names the slot to its owner — a field name, a
-        directory entry's basename, ``None`` for the positional slots of a
-        list or a mapping — and *child* is what sits in it: an inlined plain
-        value, or a :class:`~fleche.digest.Digest` naming a separate entry.
+        *label* names the slot: a field name, or ``None`` for positional slots.
+        *child* is an inlined value or the :class:`~fleche.digest.Digest` of a
+        separately stored entry.  List every slot; gc deletes what it cannot reach.
         """
 
     def child_digests(self) -> "set[Digest]":
-        """The digests among :meth:`child_items` — this record's outgoing edges.
-
-        The record-level counterpart of
-        :meth:`~fleche.storage.destructuring.DestructuringMixin.child_digests`,
-        which answers the same question for a stored *key*.
-        """
-        return {child for _, child in self.child_items() if isinstance(child, Digest)}
+        """The digests this record references, including those of records inlined into it."""
+        found: set[Digest] = set()
+        for _, child in self.child_items():
+            if isinstance(child, Digest):
+                found.add(child)
+            elif isinstance(child, ChildItems):
+                found |= child.child_digests()
+        return found
 
 
 class ValueStorage(KeyManagement):
@@ -394,28 +432,19 @@ class ValueStorage(KeyManagement):
     def load_raw(self, key: Digest | str) -> Any:
         """The entry exactly as stored, with no mending applied.
 
-        ``load`` runs the whole mending chain — destructured children are
-        rewired back in, a stored path is materialized into a temp tree.  That
-        is right for callers who want the *value*, and wrong for callers who
-        want the *record*: mending resolves child references away, so a
-        reference-graph walk (``gc``, ``count_reuses``) that reads through
-        ``load`` cannot see them and concludes the children are unreachable.
-
-        Mending layers override ``load`` only, so this default is already raw
-        for storages that do none; :class:`ValueMixin` overrides it with the
-        bare backend read.
+        ``load`` mends: destructured children are rewired in, a stored path is
+        materialized into a temp tree.  That resolves the child references
+        away, so the reference walks behind ``gc`` and ``count_reuses`` read
+        through this instead.  Mending layers override ``load`` only;
+        :class:`ValueMixin` overrides this with the bare backend read.
         """
         return self.load(key)
 
     def _raw_sub_digests(self, raw: Any) -> set[Digest]:
-        """Digests directly referenced by a raw stored entry.
+        """Digests referenced by a raw stored entry.
 
-        One implementation for every layer: a record that carries references
-        declares them itself, via :class:`ChildItems`, so this never has to
-        know which mixin wrote it — no mixin gets to describe its own records
-        to the loader and forget the sweep.  An entry that is not such a
-        record references nothing.  Still overridable, for a storage whose
-        records are of a type it cannot make implement the interface.
+        A :class:`ChildItems` record declares them; any other entry references
+        nothing.  Override for records that cannot implement the interface.
         """
         return raw.child_digests() if isinstance(raw, ChildItems) else set()
 
@@ -426,12 +455,28 @@ class ValueMixin(ValueStorage, StorageBackend):
     Implements ``save`` and ``load`` using ``put`` and ``get``.
     Concrete classes inherit from this and a :class:`~fleche.storage.base.StorageBackend`
     implementation to get a fully functional value storage.
+
+    ``save`` skips keys already present, so an entry that is present but
+    damaged would never be rewritten by it.  A backend that recognises such an entry
+    raises :class:`CorruptEntry` from ``get``, and ``load`` evicts it then, so
+    the next save writes it again.  Any other load failure is re-raised
+    untouched.
     """
 
     def save(self, value: Any, key: Digest | None = None) -> Digest:
+        """Store *value* under *key* (its digest by default), unless already present.
+
+        Keys are content digests, so an entry already under *key* holds an
+        equal value and writing it again is pure I/O.  Skipping it relies on
+        every backend's ``put`` publishing a key only once its entry is
+        complete.
+        """
         if key is None:
             key = digest(value)
         with self._operation_context(key):
+            if self._contains(key):
+                logger.debug("Value with key %s already stored", key)
+                return key
             logger.debug("Saving value with key %s", key)
             return self.put(value, key)
 
@@ -442,7 +487,12 @@ class ValueMixin(ValueStorage, StorageBackend):
         with self._operation_context(key):
             key = self._normalize_key(key)
             logger.debug("Loading value with key %s", key)
-            return self.get(key)
+            try:
+                return self.get(key)
+            except CorruptEntry:
+                logger.warning("Value %s is corrupt; dropping it so the next save rewrites it", key)
+                self._evict(key)
+                raise
 
 
 class CallStorage(KeyManagement):

@@ -46,6 +46,35 @@ class Required:
         return Annotated[item, cls]
 
 
+def _code_digest(func) -> Digest:
+    """Digest *func*'s code together with what it captured from enclosing scopes.
+
+    Closures handed out by the same factory share a code object, so a code-only
+    digest gives ``make(1)`` and ``make(2)`` the same cache key.  A captured
+    value that cannot be digested falls back to that code-only digest — a
+    closure over, say, a database handle still has to be decoratable — but warns,
+    because the collision comes back with it.
+
+    A bound method is reduced to its underlying function first: the receiver
+    arrives as an ordinary argument of the call, so folding ``__self__`` in here
+    would record it twice and refuse every opaque receiver.
+    """
+    func = getattr(func, "__func__", func)
+    try:
+        return digest.digest(func)
+    except digest.Indigestible as e:
+        offender = type(e.args[0]).__name__ if e.args else "?"
+        logger.warning(
+            "Cannot digest what %s captured (a %s); its code digest ignores every "
+            "captured variable and so collides with other closures made from the "
+            "same definition%s",
+            getattr(func, "__qualname__", func),
+            offender,
+            digest._install_hint(e.args[0]) if e.args else "",
+        )
+        return digest.digest(func.__code__)
+
+
 @dataclass(frozen=True)
 class FunctionProfile:
     """All static per-function metadata, cached once per callable."""
@@ -75,11 +104,13 @@ class FunctionProfile:
             module = info.module
             version = getattr(func, "__version__", info.version)
         except ModuleNotFoundError:
+            # The module cannot be imported to scrape a version from, but an
+            # explicit __version__ (set by fleche(version=...)) still counts.
             module = get_module(func)
             qualname = get_qualname(func) or module
-            version = None
+            version = getattr(func, "__version__", None)
 
-        code_digest = digest.digest(func.__code__) if hasattr(func, "__code__") else None
+        code_digest = _code_digest(func) if hasattr(func, "__code__") else None
 
         try:
             type_hints = get_type_hints(func, include_extras=True)
@@ -582,6 +613,30 @@ class LazyCall:
 AnyQueryType = None | digest.Digest | Any
 StrQueryType = None | digest.Digest | str
 
+
+def metadata_matches(specs: dict[str, dict[str, Any]] | None, metadata: dict[str, dict[str, Any]] | None) -> bool:
+    """Check stored call *metadata* against the metadata filters of a query template.
+
+    Every metadata name in *specs* must be present in *metadata*; an empty or ``None`` filter dict asks for that
+    presence only.  Within a name, a ``None`` filter value requires the key to be present, any other value requires
+    the stored value to compare equal.
+    """
+    if not specs:
+        return True
+    metadata = metadata or {}
+    for mname, filters in specs.items():
+        data = metadata.get(mname)
+        if data is None:
+            return False
+        for kk, vv in (filters or {}).items():
+            if vv is None:
+                if kk not in data:
+                    return False
+            elif data.get(kk) != vv:
+                return False
+    return True
+
+
 @dataclass
 class QueryCall:
     name: StrQueryType = None
@@ -626,19 +681,7 @@ class QueryCall:
                 if not none_or_equal(v, other.arguments[k]):
                     return False
 
-        if self.metadata:
-            for mname, filters in self.metadata.items():
-                data = other.metadata.get(mname)
-                if data is None:
-                    return False
-                for kk, vv in (filters or {}).items():
-                    if vv is None:
-                        if kk not in data:
-                            return False
-                    else:
-                        if data.get(kk) != vv:
-                            return False
-        return True
+        return metadata_matches(self.metadata, other.metadata)
 
 
 AnyCall = Call | LazyCall

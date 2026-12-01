@@ -3,7 +3,7 @@
 Outputs:
   dedup_forest.svg     -- two nested values -> flat deduplicated forest of entries
   remaining_depth.svg  -- how remaining_depth partitions a tree into entries
-  special_cases.svg    -- opaque objects (depth inf), namedtuples, empty containers
+  special_cases.svg    -- opaque objects (depth inf), namedtuples (depth 0), empty containers
 
 Run as a script (``python gen_diagrams.py``) this writes the three SVGs next to
 itself, with real digest labels computed by ``real_hashes()``: the depicted
@@ -26,7 +26,7 @@ every remaining_depth, so one mapping serves all four panels.
       default None renders no digest labels.
   svg_special(hashes={"opaque": {"root": ..., "A": ...},
                       "propagate": {"root": ..., "M": ..., "A": ...},
-                      "namedtuple": {"root": ..., "T": ..., "P": ...},
+                      "namedtuple": {"root": ..., "T": ...},
                       "empty": {"root": ...}})
       one sub-mapping per panel; default None renders no digest labels.
 """
@@ -96,7 +96,7 @@ def container_node(x, y, w=30, h=20, stroke=INK2, fs=10, label="[ ]"):
             + text(x, y + fs * 0.36, label, size=fs, anchor="middle", mono=True))
 
 
-def opaque_node(x, y, w=32, h=20, fs=9.5, label="arr"):
+def opaque_node(x, y, w=32, h=20, fs=9.5, label="obj"):
     return (f'<rect x="{x - w / 2}" y="{y - h / 2}" width="{w}" height="{h}" rx="6" '
             f'fill="{NEUTRAL}" stroke="{MUTED}" stroke-width="1.3" '
             f'stroke-dasharray="3 2.5"/>'
@@ -426,34 +426,34 @@ def svg_special(hashes=None, background=True):
     out.append('<g transform="translate(0,-64)">')
 
     panels = [
-        ("opaque", 45, 100, "Opaque object", "2 entries", "[1, array([8, 9])]",
+        ("opaque", 45, 100, "Opaque object", "2 entries", "[1, frozenset({8, 9})]",
          {"root": ("c", 170, 90, "[ ]"), "1": ("s", 110, 160, "1"),
-          "A": ("o", 230, 160, "arr")},
+          "A": ("o", 230, 160, "set")},
          [("root", "1"), ("root", "A")],
          [("root", [["1", "root"]]), ("A", [["A"]])],
          {("root", "A")},
          [(230, 128, "middle", "d=&#8734;")],
          {"root": (132, 70, "end"), "A": (230, 198, "middle")}),
 
-        ("propagate", 425, 100, "&#8734; propagates upward", "3 entries", "[1, [2, array([8, 9])]]",
+        ("propagate", 425, 100, "&#8734; propagates upward", "3 entries", "[1, [2, frozenset({8, 9})]]",
          {"root": ("c", 170, 80, "[ ]"), "1": ("s", 110, 150, "1"),
           "M": ("c", 230, 150, "[ ]"), "2": ("s", 180, 220, "2"),
-          "A": ("o", 285, 220, "arr")},
+          "A": ("o", 285, 220, "set")},
          [("root", "1"), ("root", "M"), ("M", "2"), ("M", "A")],
          [("root", [["1", "root"]]), ("M", [["2", "M"]]), ("A", [["A"]])],
          {("root", "M"), ("M", "A")},
          [(258, 144, "start", "d=&#8734;"), (285, 188, "middle", "d=&#8734;")],
          {"root": (132, 60, "end"), "M": (258, 128, "start"), "A": (322, 224, "start")}),
 
-        ("namedtuple", 45, 380, "Namedtuple vs plain tuple", "3 entries", "[(4, 5), Point(x=4, y=5)]",
+        ("namedtuple", 45, 380, "Namedtuple vs plain tuple", "2 entries", "[(4, 5), Point(x=4, y=5)]",
          {"root": ("c", 170, 80, "[ ]"), "T": ("c", 110, 150, "( )"),
-          "P": ("o", 245, 150, "Pt"), "4": ("s", 75, 220, "4"),
+          "P": ("s", 230, 150, "Pt"), "4": ("s", 75, 220, "4"),
           "5": ("s", 145, 220, "5")},
          [("root", "T"), ("root", "P"), ("T", "4"), ("T", "5")],
-         [("root", [["root"]]), ("T", [["4", "T", "5"]]), ("P", [["P"]])],
-         {("root", "T"), ("root", "P")},
-         [(80, 138, "end", "d=1"), (245, 118, "middle", "d=&#8734;")],
-         {"root": (208, 60, "start"), "T": (78, 158, "end"), "P": (245, 188, "middle")}),
+         [("root", [["root", "P"]]), ("T", [["4", "T", "5"]])],
+         {("root", "T")},
+         [(80, 138, "end", "d=1"), (230, 187, "middle", "d=0")],
+         {"root": (208, 60, "start"), "T": (78, 158, "end")}),
 
         ("empty", 425, 380, "Empty containers", "1 entry", "[1, [], {}]",
          {"root": ("c", 170, 90, "[ ]"), "1": ("s", 100, 160, "1"),
@@ -495,8 +495,6 @@ def real_hashes():
     """
     from collections import namedtuple
 
-    import numpy as np
-
     from fleche.digest import digest
     from fleche.storage import ValueMemory
 
@@ -516,7 +514,7 @@ def real_hashes():
     depth = {n: short(vm0, digest(v)) for n, v in node_values.items()}
 
     Point = namedtuple("Point", ["x", "y"])
-    arr = np.array([8, 9])
+    arr = frozenset({8, 9})
     vm_o = ValueMemory({})
     vm_o.save([1, arr])
     vm_p = ValueMemory({})
@@ -532,8 +530,7 @@ def real_hashes():
                       "M": short(vm_p, digest([2, arr])),
                       "A": short(vm_p, digest(arr))},
         "namedtuple": {"root": short(vm_n, digest([(4, 5), Point(4, 5)])),
-                       "T": short(vm_n, digest((4, 5))),
-                       "P": short(vm_n, digest(Point(4, 5)))},
+                       "T": short(vm_n, digest((4, 5)))},
         "empty": {"root": short(vm_e, digest([1, [], {}]))},
     }
     return dedup, depth, special

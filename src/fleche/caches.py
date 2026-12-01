@@ -3,9 +3,7 @@ import contextlib
 import logging
 import random
 from dataclasses import dataclass, replace, field
-from typing import Iterable, Any, Callable, Literal, overload
-
-import pandas as pd
+from typing import TYPE_CHECKING, Iterable, Any, Callable, Literal, overload
 
 from . import digest as _digest
 from .digest import Digest  # type hint convenience
@@ -16,6 +14,9 @@ from .storage.thread_safe import PerKeyLockMixin, _PicklableRLock
 from .call import Call, LazyCall, PreparedCall, QueryCall
 from . import call
 from . import query
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 logger = logging.getLogger("fleche.cache")
 
@@ -242,7 +243,7 @@ class BaseCache(OperationContext):
         arguments: Iterable[str] | str | Literal[True] = (),
         results=False,
         shrink_keys: bool = True,
-    ) -> pd.DataFrame:
+    ) -> "pd.DataFrame":
         """Return a pandas DataFrame summarizing cached calls via query().
 
         This implementation uses a fully-wildcard Call template to retrieve
@@ -273,6 +274,9 @@ class BaseCache(OperationContext):
 
         Returns:
             :class:`pandas.DataFrame`: table of all calls on cache
+
+        Raises:
+            ImportError: if pandas is not installed.
         """
         tpl = call.QueryCall(
             name=None,
@@ -992,7 +996,11 @@ class SizeLimitedMixin(BaseCache):
     automatically when mixed with :class:`~fleche.caches.Cache`.
     """
 
-    max_size: int
+    if TYPE_CHECKING:
+        # Read-only here so the frozen dataclass field of concrete subclasses is a valid override.
+        @property
+        def max_size(self) -> int: ...
+
     _lock: _PicklableRLock = field(init=False, repr=False, compare=False)
     _keys: set[str] = field(init=False, repr=False, compare=False)
 
