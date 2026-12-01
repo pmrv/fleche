@@ -143,8 +143,9 @@ Three mechanisms, in precedence order (highest first):
    numpy and pandas support ships this way too: [`fleche-numpy`](https://pypi.org/project/fleche-numpy/) (arrays, `np.bool_`, `np.timedelta64`) and [`fleche-pandas`](https://pypi.org/project/fleche-pandas/) (`DataFrame`, `Series`, `Index`, `pd.Timedelta`, `pd.NA`), or `pip install "fleche[numpy,pandas]"`.
    Without them those values raise `Indigestible`, and the warning for an uncached call names the package to install;
    numpy number scalars need neither.
-   Notably, [`fleche-ase`](https://pypi.org/project/fleche-ase/) ships hooks for ASE's `Atoms`,
-   `VibrationsData`, and `Calculator` types — `pip install fleche-ase` and ASE objects digest correctly with no further setup, so don't hand-roll digests for ASE types.
+   Notably, [`fleche-ase`](https://pypi.org/project/fleche-ase/) ships hooks for ASE's `Atoms` (constraints included),
+   `Calculator`,
+   `VibrationsData` and the `ase.thermochemistry` classes — `pip install fleche-ase` and ASE objects digest correctly with no further setup, so don't hand-roll digests for ASE types.
    Among entry-point hooks a subclass's hook beats its base's;
    `__digest__` sits above them because they load lazily and would otherwise flip a subclass's digest mid-process.
 
@@ -153,6 +154,7 @@ Full details: `docs/digests/entry_points.rst` (the entry-point mechanism, fleche
 Use `D(value)` (from `fleche`) to pass an existing digest/key as a lookup shortcut instead of the real value — the cache expands it back to the value before hashing.
 `D(value)` also accepts a stored value (returns its digest) or a hex-digest string, so `cache().load_value(D(x))` retrieves a value directly from either shape — see `docs/digests/digests_as_args.rst` ("Looking Up a Value Directly").
 Note this is a **value** digest (`fleche.digest.digest()`), not a call's lookup key (`func.digest(...)`): `cache().load_value(D(func.digest(x)))` raises `KeyError` — a call's lookup key and its result's value digest are different digests over different things.
+Do not put a `Digest` *inside* a cached function's result (e.g. provenance dicts of `func.digest(...)` keys): the save succeeds but every later `.load()` raises `KeyError` (#1108) — store it as `str(...)` instead.
 
 ## Querying stored calls
 
@@ -165,7 +167,7 @@ expensive.query().latest()               # most recent call by Runtime timestamp
 These are two different filtering mechanisms — `.query(**kwargs)` matches call arguments/metadata exactly,
 `.filter(predicate)` runs an arbitrary predicate over the (already-fetched) calls — see `docs/usage/query.rst`.
 
-`QueryIterator` is chainable (`take`/`skip`/`filter`/`unique`/`sorted`);
+`QueryIterator` is chainable (`take`/`skip`/`filter`/`unique`/`sorted` — `sorted` requires a key, since calls have no natural order);
 terminal methods (`only`/`any`/`count`/`table`/`groupby`/`transfer`/`evict`) consume it.
 `latest()`/`oldest()` order by `Runtime` metadata and raise `ValueError` when no matching call carries it (and `IndexError` when nothing matches at all).
 Full API: `docs/usage/query.rst`.
@@ -175,9 +177,17 @@ Known trap (bug #916): on a function decorated with `hash_version=False` or `has
 The calls *are* cached;
 only querying is broken.
 
+## Provenance
+
+A cached result is addressed by its call key, and that key, together with the call's stored argument digests, is the result's provenance.
+Ask fleche for it where you need it: `f.digest(*args, **kwargs)` gives the key of a known call,
+`f.query(...)` finds stored calls, and a call's `arguments` link it to its inputs (`docs/usage/lazy_call.rst`).
+Cached results then hold just the computed data, and fleche stays the single source of lineage.
+
 ## Security
 
 Only pickle-family backends (`pickle`/`cloudpickle`/`dill`) support signing.
 Set `secret_key` in the TOML section, or the `FLECHE_SECRET_KEY` env var (colon-separated hex strings), to HMAC-sign stored entries;
 a tampered or wrong-key entry surfaces as a cache miss (`KeyError`), not a crash.
+A structurally corrupt value entry (truncated or damaged on disk) is also a miss, and is evicted on read so the next save rewrites it.
 Details: `docs/storage/security.rst`.

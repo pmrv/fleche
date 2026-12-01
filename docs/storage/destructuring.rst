@@ -16,8 +16,8 @@ the same value — is stored exactly once.
 Containers that are destructured: :class:`list`, :class:`tuple`,
 :class:`dict`, :mod:`dataclasses` instances, ``attrs`` instances, and, with
 fleche-numpy installed, numpy arrays of ``dtype=object``.  Scalars are leaves,
-and so are the types the sister packages declare (see `Special cases`_);
-everything else is treated as an opaque leaf.
+and so are namedtuples and the types the :doc:`plugins <../plugins>` declare
+as such; everything else is treated as an opaque leaf.
 
 Deduplication
 -------------
@@ -41,7 +41,8 @@ The ``remaining_depth`` parameter
 How finely a value is split is controlled by the ``remaining_depth`` option of
 the value backend (integer, default ``1``).  Depth is measured *up from the
 leaves*: a scalar (a number, :class:`str`, :class:`bytes`, ``None``, a
-:mod:`datetime` date, time or timedelta, ``np.bool_``, ``pd.NA``) has depth 0,
+:mod:`datetime` date, time or timedelta, ``np.bool_``, ``pd.NA``, a
+:func:`~collections.namedtuple`) has depth 0,
 and a container has depth ``1 + max(child depths)``.  Note that this is not
 the distance from the root — two siblings can have different depths.
 
@@ -107,28 +108,37 @@ entry of their own, at every ``remaining_depth``.
 ``1 + max(child depths)``, a container holding an opaque value is depth ∞ as
 well and also splits at every setting.
 
-**Types declared by the sister packages.**  These packages declare how their
-types are stored:
-
-- fleche-numpy: an array without object fields is a leaf (depth 0, inlined like
-  an ``int``).  An array of ``dtype=object`` holds arbitrary Python objects and
-  is destructured element by element like a list, keeping its shape.  An
-  object-dtype ndarray subclass (``np.matrix``, a masked array) and a
-  structured array with object fields stay opaque.
-- fleche-pandas: ``DataFrame``, ``Series`` and ``Index`` are leaves.
-- fleche-ase: an ``Atoms`` is a leaf unless it carries a live calculator, which
-  is pickled with it and may be a whole model; then it stays opaque.
-
-Without the package installed, its types are opaque.
+**Types declared by the plugins.**  The :doc:`plugins <../plugins>` declare
+how their types are stored; see the page of each.  Without the package
+installed, its types are opaque.
 
 **Namedtuples.**  A plain tuple destructures normally, but a
-:func:`~collections.namedtuple` is kept opaque on purpose: its constructor
-does not accept a single iterable the way :class:`tuple` does, so fleche
-refuses to take it apart.
+:func:`~collections.namedtuple` is never taken apart: its constructor does not
+accept a single iterable the way :class:`tuple` does.  It counts as a scalar
+(depth 0) instead and inlines whole into its parent, fields included — even a
+field that would be opaque on its own.
 
 **Empty containers.**  ``[]``, ``()``, and ``{}`` count as scalars (depth 0):
 there is nothing to split, so they inline with their parent like any other
 leaf.
+
+**Records are rebuilt without construction.**  A destructured dataclass or
+attrs instance is read back via :py:meth:`object.__new__` plus
+:py:meth:`object.__setattr__` for each field, bypassing ``__init__``,
+``__post_init__``, attrs converters and attrs validators.  Validators do not
+re-run on load, and attributes that are not fields (set in ``__post_init__``,
+say) are not stored and do not come back.  Make sure your validators express
+*invariants of the data*, not *side effects to perform on construction*.
+
+**Records with pickle hooks are stored whole.**  A dataclass or attrs instance
+whose class has any pickle hook other than :class:`object`'s —
+``__getstate__``, ``__setstate__``, ``__reduce__``, ``__reduce_ex__``,
+``__getnewargs__`` or ``__getnewargs_ex__``, its own or inherited — is never
+taken apart.  It is opaque (depth ∞), and the backend's serializer pickles it,
+so the hooks run in both directions.  That includes the hooks ``dataclasses``
+writes for frozen slotted classes and ``attrs`` writes for slotted ones (the
+default for ``attrs.define``), so those records are stored whole too.  Their
+digest is unaffected.
 
 Extending and inspecting
 ------------------------
