@@ -277,8 +277,7 @@ Values and calls are stored separately so call records are queryable without des
   fleche-pandas makes `DataFrame`/`Series`/`Index` leaves, fleche-ase an `Atoms` without a live calculator (one other than `SinglePointCalculator`).
   `intern` (`_intern_rec`) and every destructurer return `(result, depth, size)`: size travels up like depth, a bytes-ish estimate of what the value holds once inlined (its own plus its inlined children's, 0 when stored apart);
   a destructurer returning a legacy `(result, depth)` pair counts size 0 (checked inline in `_intern_rec`), so fleche-numpy 1.1.0's `leaf` and downstream registrations keep working.
-  With the value backend's `remaining_size` set, size replaces depth: a node is stored as its own entry once its size reaches it, and `remaining_depth` is ignored;
-  opaque nodes (depth ∞, size unknown) still get their own entry.
+  With the value backend's `remaining_size` set, a node is stored as its own entry once its size reaches it or its depth reaches `remaining_depth`, whichever comes first.
   `Digested` inherits `storage.base.ChildItems`: every record that holds other stored entries declares them once through the abstract `child_items()`, and the record-level `child_digests()` derives from it.
   `ValueStorage._raw_sub_digests` is one generic reader over that interface instead of a per-mixin `match`, so a wrapper registered via `register_destructurer` takes part in `gc`/`count_reuses` (#883, #905).
 - `thread_safe.py` — `SerializingMixin` and `PerKeyLockMixin` (striped locks keyed by the instance, so instances must be **hashable**) subclass `OperationContext` directly, so they attach at either layer.

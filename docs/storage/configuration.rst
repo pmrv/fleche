@@ -352,7 +352,7 @@ Key descriptions
     (int, default ``1``) — destructuring depth; see `Destructuring`_ below.
 
 ``remaining_size``
-    (int, bytes, default unset) — destructure by size instead of depth; see
+    (int, bytes, default unset) — destructure by size as well as depth; see
     `Destructuring`_ below.
 
 Multi-bagging (``bagofholding_hdf``)
@@ -427,8 +427,8 @@ Example:
    calls.root = "~/.cache/fleche/calls"
 
 The optional ``remaining_size`` key (integer, in bytes, unset by default)
-splits by size instead: a value gets an entry of its own once it holds about
-that many bytes.  When it is set, ``remaining_depth`` has no effect; see
+splits by size as well: a value gets an entry of its own once it holds about
+that many bytes, or once it reaches ``remaining_depth``; see
 :doc:`destructuring` for the size rule.  A file system's block size, often
 32 KiB, is a natural choice, since a smaller entry still occupies a whole
 block:
@@ -438,6 +438,7 @@ block:
    [mycache]
    values.type = "cloudpickle"
    values.root = "~/.cache/fleche/values"
+   values.remaining_depth = 8      # deep enough that size splits first
    values.remaining_size = 32768   # entries of about 32 KiB
    calls.type = "cloudpickle"
    calls.root = "~/.cache/fleche/calls"

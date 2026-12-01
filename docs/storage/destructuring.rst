@@ -84,9 +84,10 @@ its parent keeps only its digest.  Small values thus fold upward until together
 they are worth an entry, and a large one is stored once however many entries
 refer to it.
 
-Once ``remaining_size`` is set, size alone decides and ``remaining_depth`` has
-no effect.  A value that fleche cannot look into has no known size, so it still
-gets an entry of its own.
+A value gets an entry of its own when it reaches either limit,
+``remaining_depth`` or ``remaining_size``.  So entries come out about
+``remaining_size`` big only when ``remaining_depth`` is high enough not to split
+them first.
 
 Sizes are estimates, read from what is cheap and never by serializing.
 ``bytes`` and ``str`` count their length, other scalars eight bytes, and
