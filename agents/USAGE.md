@@ -124,7 +124,7 @@ Decorator kwargs on `@fleche(...)`:
 - `hash_code=True` — folds `func.__code__`, plus the state bound alongside it (captured free variables and argument defaults), into the key (invalidates on any code edit).
   **Closures need this**: two closures out of one factory agree on qualified name and module, so without it `make(2)` and `make(3)` share a cache entry.
   Defaults reach the key either way — `Call.from_call` applies them when binding, so an unsupplied argument is recorded at its default value.
-- `hash_version=` / `hash_module=` — pin the digest scheme / module identity explicitly.
+- `hash_version=` / `hash_module=` — bools, default `True`: whether the function's `version` and `__module__` are part of the key (`False` sets that field to `None` before hashing).
   The default `hash_module=True` keys every entry on `__module__`, so moving a function into a package (or renaming its module) silently orphans its whole cache — set `hash_module=False` from day one for code that may be restructured, or plan a call-index migration (issue #942 records a tested recipe: `dataclasses.replace(digested_call, module=new)` + `.to_lookup_key()`, add-only first, against a db copy).
 - `meta=[...]` — metadata classes to record (`Runtime`, `Environment`, `Git`, or a `Tags(...)` instance) — see `docs/usage/`.
   **Additive, not replacing**: the recorded metadata is `state.get_metadata() + tuple(meta)` (`wrapper.py`), i.e. `meta=` is appended to the active/config default (`[Runtime]` unless `fleche.toml` says otherwise) — `meta=[]` does not suppress `Runtime`.
