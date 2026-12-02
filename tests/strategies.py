@@ -8,11 +8,9 @@ from fleche.call import Call
 from fleche import digest
 
 
-@st.composite
-def dataclasses(draw, field_types, frozen=None, clscache={}):
-    if frozen is None:
-        frozen = draw(st.booleans())
-    fields = draw(
+def _draw_fields(draw, field_types):
+    """Draw a ``{field_name: value}`` dict for :func:`dataclasses` and :func:`namedtuples`."""
+    return draw(
         st.dictionaries(
             st.text(string.ascii_letters, min_size=3, max_size=3).filter(
                 # keywords as field names obviously break
@@ -25,6 +23,13 @@ def dataclasses(draw, field_types, frozen=None, clscache={}):
             max_size=5,
         )
     )
+
+
+@st.composite
+def dataclasses(draw, field_types, frozen=None, clscache={}):
+    if frozen is None:
+        frozen = draw(st.booleans())
+    fields = _draw_fields(draw, field_types)
     clsname = 'C' + digest.digest(fields)
     # ``frozen`` must be part of the cache key: it changes the class that comes
     # out (a non-frozen dataclass is unhashable), and the cache is shared by
@@ -43,21 +48,12 @@ def dataclasses(draw, field_types, frozen=None, clscache={}):
         )
     else:
         cls = clscache[cachekey]
-    return cls(*fields)
+    return cls(**fields)
 
 
 @st.composite
 def namedtuples(draw, field_types, clscache={}):
-    fields = draw(
-        st.dictionaries(
-            st.text(string.ascii_letters, min_size=3, max_size=3).filter(
-                lambda s: not keyword.iskeyword(s) and s != "mro"
-            ),
-            field_types,
-            min_size=1,
-            max_size=5,
-        )
-    )
+    fields = _draw_fields(draw, field_types)
     clsname = 'NT' + digest.digest(list(fields.keys()))
     if clsname not in clscache:
         cls = clscache[clsname] = collections.namedtuple(clsname, list(fields.keys()))
