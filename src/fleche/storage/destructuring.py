@@ -3,7 +3,8 @@ import importlib.metadata
 import logging
 import threading
 from abc import ABC, abstractmethod
-from collections import Counter
+from collections import Counter, OrderedDict
+from collections.abc import Mapping
 import dataclasses as _dataclasses
 import datetime
 from dataclasses import dataclass
@@ -83,10 +84,16 @@ class Digested(base.ChildItems, ABC):
             return key.mend(storage)
         return key
 
+
 @dataclass
 class DigestedIterable(Digested):
     items: list | tuple
 
+    def __repr__(self):
+        # Surface the inner container type (list / tuple / subclass) which is
+        # part of the wrapper's identity but invisible in a bare [...] / (...) repr.
+        inner = list.__repr__(list(self.items))
+        return f"DigestedIterable[{type(self.items).__name__}]({inner})"
     def __hash__(self):
         # Forward the hash of the underlying container: if it was a dict key (a
         # tuple), the wrapper inlined in its place must be a valid key as well.
@@ -115,8 +122,27 @@ class DigestedIterable(Digested):
 
 
 @dataclass
-class DigestedDict(Digested):
-    items: dict
+class DigestedMapping(Digested):
+    """Marker for a destructured mapping, preserving the concrete mapping type.
+
+    Reconstruction (:meth:`_rebuild_plain`, :meth:`mend`) rebuilds via
+    ``type(value)(<iterable of (key, value) pairs>)``, so only mapping types
+    whose constructor accepts an iterable of pairs round-trip correctly
+    (``dict``, ``OrderedDict``, plain dict subclasses, ...).  Types that break
+    this contract — e.g. ``defaultdict`` (first argument is a factory, raises)
+    or ``Counter`` (would *count* the pairs instead) — must not be sundered.
+    Which mappings are destructured is controlled by the exact-type allowlist
+    in ``_DESTRUCTURERS`` (currently ``dict`` and ``OrderedDict``); every other
+    mapping type is stored verbatim as an opaque value unless a handler is
+    registered via :func:`register_destructurer`.
+    """
+
+    items: Mapping
+
+    def __repr__(self):
+        # The inner type (dict / OrderedDict / DirectoryBlob / ...) is part of the
+        # wrapper's identity but lost by ``dict``'s ``{...}`` repr.  Surface it.
+        return f"DigestedMapping[{type(self.items).__name__}]({dict.__repr__(self.items)})"
 
     def underlying(self):
         return self.items
@@ -127,24 +153,31 @@ class DigestedDict(Digested):
         # reclaim it.  Flat, like the ``_slots`` a save reads — ``mend`` re-pairs.
         return [(None, k) for k in self.items] + [(None, v) for v in self.items.values()]
 
-    def mend(self, storage: 'DestructuringMixin') -> dict:
-        return {self.get(storage, k): self.get(storage, v)
-                    for k, v in self.items.items()}
+    def mend(self, storage: 'DestructuringMixin') -> Mapping:
+        return type(self.items)(
+            (self.get(storage, k), self.get(storage, v))  # ty: ignore[too-many-positional-arguments]
+            for k, v in self.items.items()
+        )
 
     @classmethod
-    def _slots(cls, value: dict) -> list[tuple[None, Any]]:
+    def _slots(cls, value: Mapping) -> list[tuple[None, Any]]:
         # keys and values interned as one flat sequence; _rebuild_* re-pairs them by
         # position using len(value) as the key/value split point.
         return [(None, k) for k in value] + [(None, v) for v in value.values()]
 
     @classmethod
-    def _rebuild_plain(cls, value: dict, labels: tuple, children: tuple) -> dict:
+    def _rebuild_plain(cls, value: Mapping, labels: tuple, children: tuple) -> Mapping:
         n = len(value)
-        return dict(zip(children[:n], children[n:]))
+        return type(value)(zip(children[:n], children[n:]))  # ty: ignore[too-many-positional-arguments]
 
     @classmethod
-    def _rebuild_digest(cls, value: dict, labels: tuple, children: tuple) -> 'DigestedDict':
+    def _rebuild_digest(cls, value: Mapping, labels: tuple, children: tuple) -> 'DigestedMapping':
         return cls(cls._rebuild_plain(value, labels, children))
+
+
+# Backward-compatible alias: DigestedMapping was renamed from DigestedDict when it
+# was generalized from dict to any Mapping.  Keep the old name importable.
+DigestedDict = DigestedMapping
 
 
 @dataclass
@@ -267,8 +300,15 @@ class DigestedAttrs(DigestedFields):
 
 
 _DESTRUCTURERS: list[tuple[Callable[[Any], bool], Callable]] = [
-    (lambda v: isinstance(v, (list, tuple)), DigestedIterable.sunder),
-    (lambda v: isinstance(v, dict), DigestedDict.sunder),
+    # Exact types (not isinstance): reconstruction goes through
+    # ``type(value)(<children>)``, a contract subclasses may repurpose —
+    # defaultdict's first argument is a factory (crashes), Counter *counts* the
+    # pairs (silently wrong), namedtuples reject a single iterable.  Subclasses
+    # are therefore stored verbatim as opaque values unless a handler is opted
+    # in via register_destructurer().  Dataclasses/attrs are exempt from this
+    # concern: their mend bypasses __init__ entirely.
+    (lambda v: type(v) in (list, tuple), DigestedIterable.sunder),  # noqa: E721
+    (lambda v: type(v) in (dict, OrderedDict), DigestedMapping.sunder),  # noqa: E721
     (_is_destructurable_dataclass, DigestedDataclass.sunder),
     (_is_destructurable_attrs, DigestedAttrs.sunder),
 ]
@@ -282,7 +322,10 @@ def register_destructurer(pred: Callable[[Any], bool], fn: Callable) -> None:
     :meth:`DestructuringMixin._intern_rec`.  Entries are appended after the
     built-in ones; first match wins, so registering a handler for an entirely
     new container type is safe without displacing list/dict/dataclass/attrs.
-    Call before any :class:`DestructuringMixin` instance is used.
+    The built-in predicates match exact types only, so a handler for a subclass
+    (e.g. ``defaultdict`` with a picklable factory) can also be registered
+    without conflict.  Call before any :class:`DestructuringMixin` instance is
+    used.
 
     A package should instead list its ``(pred, fn)`` pairs under the ``fleche``
     entry point ``destructure``; they are registered before the first save.
@@ -474,7 +517,7 @@ class DestructuringMixin(base.ValueStorage):
         Raises:
             KeyError: if *key* is not present in the underlying backend.
         """
-        return self._raw_sub_digests(super().load(key))
+        return self._raw_sub_digests(self.load_raw(key))
 
     def count_reuses(self) -> Counter[digest.Digest]:
         """Return a counter of how many times each stored key is referenced as a sub-component.
@@ -502,7 +545,7 @@ class DestructuringMixin(base.ValueStorage):
         """
         counts: Counter[digest.Digest] = Counter({key: 0 for key in self.list()})
         for key in list(counts):
-            for sub in self._raw_sub_digests(super().load(key)):
+            for sub in self._raw_sub_digests(self.load_raw(key)):
                 if sub in counts:
                     counts[sub] += 1
         return counts
