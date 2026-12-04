@@ -21,7 +21,7 @@ classifiers = [
 ]
 license = "BSD-3-Clause"
 dependencies = [
-    'fleche >= 0.24.0.dev0',
+    'fleche >= 0.27.0.dev0',
     'fleche-numpy >= 1.0.0',
     'pandas >= 2.2, <4',
 ]

@@ -590,9 +590,15 @@ digest_hooks = [
 ]
 
 
+def _atoms_size(value) -> int:
+    # Bytes-ish: the per-atom arrays are where an Atoms' size grows; cell, pbc and
+    # info are small.
+    return sum(a.nbytes for a in value.arrays.values())
+
+
 def _leaf(intern, value):
-    """Destructurer for an atomic value: depth 0, inlined like an ``int``."""
-    return value, 0
+    """Destructurer for an Atoms: depth 0, inlined like an ``int``."""
+    return value, 0, _atoms_size(value)
 
 
 def _is_light_atoms(value) -> bool:
