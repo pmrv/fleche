@@ -132,7 +132,8 @@ Values and calls are stored separately so call records are queryable without des
 - `call.py` — `Call` → `DigestedCall` (storage form, `Digest` keys;
   `result is None` means admitted by `prepare` but not committed) → `LazyCall` (deferred deserialisation), and back.
   `PreparedCall` is the two-phase middle state: a context manager that auto-abandons, never hashed or sent over the wire.
-  `QueryCall` matches wildcards and ignores `code_digest` unless set.
+  `QueryCall` matches wildcards and ignores `code_digest` unless set;
+  its metadata filters go through the module-level `metadata_matches(specs, metadata)`, shared with `Sql.query` and kept in agreement by the hypothesis test `test_sql_metadata_query_matches_call_matches`.
   `Call`, `DigestedCall` and `LazyCall` must digest identically when their fields agree.
   `FunctionProfile.of(func)` gathers all static per-function metadata;
   for an unimportable module, `version` falls back to the function's own `__version__`, not `None`.
@@ -143,8 +144,9 @@ Values and calls are stored separately so call records are queryable without des
   Entry-point hooks sit below `__digest__` because they load lazily: above it, a subclass's digest would flip the first time some other value loaded them.
   They are sorted subclass-first (stable, by MRO length), so which plugin wins for a subclass does not depend on distribution discovery order.
   Both hook collections are tuples, replaced whole by `_set_hooks()` (which `add_hook` and `load_entry_points` call, and tests use to reset them), so `get_hooks()` returns a stable tuple and reading the hooks never copies;
-  `_set_hooks()` also clears `_TYPES_WITHOUT_DIGEST`, which caches the types with neither `__digest__` nor an entry-point hook, so plain values skip both checks.
-  `_SISTER_PACKAGES` refuses, as `Indigestible`, the numpy and pandas types no hook took (the warnings in `wrapper.py` and `call.py` name the package to install, via `_install_hint`), matched by top-level module and class name along the MRO so fleche never imports numpy or pandas;
+  `_set_hooks()` also clears `_TYPES_WITHOUT_DIGEST`, which caches the types with neither `__digest__` nor an entry-point hook;
+  `_digest_bytes` currently carries two copies of its `__digest__`/entry-point block, and only the second sits behind that guard, so the entry-point `isinstance` loop still runs for every value — edit both copies together (cleanup candidate).
+  `_SISTER_PACKAGES` refuses, as `Indigestible`, the numpy, pandas and ASE types no hook took (the warnings in `wrapper.py` and `call.py` name the package to install, via `_install_hint`), matched by top-level module and class name along the MRO so fleche never imports those packages;
   the built-in arms would accept them (an ndarray is `Iterable`, `np.timedelta64` an `Integral`), and the `Indigestible` is what makes `digest()` load the entry points.
   A `datetime.timedelta` digests its exact length in microseconds, not the old `total_seconds()` float, which merged unequal values past about 285 years.
   Built-in `type` objects digest by name, user classes are `Indigestible` as values;
@@ -197,7 +199,7 @@ Values and calls are stored separately so call records are queryable without des
   `Runtime.cputime`/`systime` include child processes and are omitted (not `None`) where `resource` is missing.
 - `config.py` — loading and round-tripping, see [Config](#config).
   Named caches are interned in `_live_caches` (the default also under `None`), so a name always returns one instance and SSH/file backends aren't reopened.
-  `redact_config` returns a copy of a `cache_to_config` result without credentials (`SENSITIVE_CONFIG_KEYS`, URL passwords);
+  `redact_config` returns a copy of a `cache_to_config` result without credentials (`SENSITIVE_CONFIG_KEYS`, URL passwords via `redact_url_password`);
   a backend whose config carries a new credential key adds it to that set.
 - `security.py` — `SignedBytes` HMAC is hex-encoded so it never contains the pickle STOP byte, which is how `loads` finds the signature.
   Only pickle-family backends sign;
@@ -330,8 +332,9 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
 
 - `unit/digest/test_sister_packages.py` pins pre-split numpy/pandas digests and checks that fleche refuses those types without the sister packages.
 - `unit/<module>/` mirrors the source (`caches/`, `call/`, `config/`, `digest/`, `fleche/`, `metadata/`, `storage/`), filenames named after the feature;
+  cross-module files (`test_remote.py`, `test_executor.py`, `test_pickle.py`, `test_main.py`, `test_cache_sticky.py`, `test_lazy_imports.py`) sit at `unit/` top level;
   `integration/` is end-to-end (including every notebook via `test_notebooks.py`);
-  `regression/test_issue_<N>.py` is one file per issue;
+  `regression/` pins bugs, `test_issue_<N>.py` one file per issue (a few older files are named by feature instead);
   `smoke/` is one round-trip per optional dep (`pytest -m smoke`).
 - `tests/conftest.py` makes `import test` fail on every interpreter, so no test may rely on CPython's optional `test` package.
 - Gate optional deps with `pytest.importorskip` or a `skipif` on an import flag — never a bare `try/except ImportError`.
@@ -340,6 +343,7 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
   `FLECHE_TEST_POSTGRES_URL` / `FLECHE_TEST_MYSQL_URL` add real-server `Sql` cases.
   `clean_cache` is not activated — use `with cache(clean_cache):`.
   Concurrency tests share `run_workers()`.
+  `tests/strategies.py` holds the shared hypothesis strategies.
 - Deleting tests: redundancy is collective, so "covers nothing uniquely" is no criterion;
   remove only tests strictly weaker than a same-file sibling, keeping per-file coverage identical.
 
@@ -402,10 +406,10 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);
-#916 `.query()` with `hash_version=False`/`hash_module=False` (fix on branch `fix/query-hash-flags-916`);
+#916 `.query()` with `hash_version=False`/`hash_module=False` (fix open in PR #1118);
 #918 destructuring ignores digest hooks;
 #1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
-also #790, #218).
+also #790).
 
 **Feature requests**: #829, #854, #855.
 
@@ -417,7 +421,7 @@ also #790, #218).
 `storage/` #739, #760, #790, #833, #974, #975;
 `metadata.py` #902;
 `query.py` #962;
-tests/tooling #791, #867, #869, #886, #899, #982, #983;
+tests/tooling #791, #867, #869, #886, #982, #983;
 CI/packaging #900, #945, #946, #947, #976, #985.
 
 **Standing decisions**
@@ -439,9 +443,9 @@ CI/packaging #900, #945, #946, #947, #976, #985.
 
 Always write commit messages in the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) format (`<type>[optional scope]: <description>`, e.g. `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`).
 This repo's releases are driven by **release-please**, which derives version bumps and changelog entries from the conventional-commit history on `main` — non-conforming messages are ignored by the release tooling.
-Use `!` after the type/scope (or a `BREAKING CHANGE:` footer) for breaking changes — **but never while the project is below 1.0**.
-Release-please turns a breaking marker on an `0.x` version into `1.0.0`, so a change that merely invalidates cache keys would cut the first stable release as a side effect.
-Pre-1.0, such a change is a `fix:` (or `feat:`) whose body explains the invalidation and points at `Cache.redigest()`;
+Use `!` after the type/scope (or a `BREAKING CHANGE:` footer) for breaking API changes;
+`release-please-config.json` sets `bump-minor-pre-major`, so pre-1.0 a breaking marker bumps the minor version, not to `1.0.0`.
+A change that merely invalidates cache keys is not an API break: ship it as a `fix:` (or `feat:`) whose body explains the invalidation and points at `Cache.redigest()`;
 the version bump is not the place to carry that warning.
 
 ## Commit attribution
