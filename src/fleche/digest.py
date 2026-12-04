@@ -58,7 +58,7 @@ T = TypeVar("T")
 
 @dataclasses.dataclass
 class Hook(Generic[T]):
-    type: T
+    type: Type[T]
     digest: Callable[[T], str | Digest]
 
 
