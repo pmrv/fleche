@@ -417,7 +417,7 @@ also #790).
 `storage/` #739, #760, #790, #833, #974, #975;
 `metadata.py` #902;
 `query.py` #962;
-tests/tooling #791, #867, #869, #886, #899, #982, #983;
+tests/tooling #791, #867, #869, #886, #982, #983;
 CI/packaging #900, #945, #946, #947, #976, #985.
 
 **Standing decisions**
