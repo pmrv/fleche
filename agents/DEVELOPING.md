@@ -354,6 +354,8 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
   `docs/notebooks/` is symlinks, so a new notebook needs one.
 - `.github/workflows/` — `test-minimum-deps.yml` uses `uv pip install --resolution lowest-direct` (not `uv sync`, whose lock floats deps up) in a venv pinned to the `requires-python` floor — keep the pin in sync.
   `perf-triage.yml` adds the `benchmark` label that triggers `benchmarks.yml`;
+  when no baseline artifact exists,
+  `benchmarks.yml` recomputes one at the merge base in a venv of its own (the base's core and sister packages together), so the job's environment keeps the PR's install for the PR run;
   `rendernb.yml` re-executes notebooks on the `rendernb` label.
   `ci-failure-summary.yml` triages every failed or timed-out run of the workflows in its `workflows:` list, bot-triggered runs included;
   the workflow downloads the failed-job logs, a Claude confined to Read/Grep/Glob inside that directory (no shell, no network, no GitHub token) writes the summary, and the workflow posts it — a PR comment, or an issue when no PR is found;
@@ -388,7 +390,9 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Central SQL call index on HPC (#1047 is the field report and entry point): no compute fallback when the server is down, hosted-server tooling and its config write-back,
   `autostart` on shared cluster nodes.
 - Destructuring store layout (#1063 is the entry point — read its newest comments before touching `destructuring.py`): per-leaf value files dominate NFS write time.
-  Agreed direction: a size-based split — `should_split` per registration judged against a log2-bytes level on the value backend, monotonic, never measured by speculative pickling.
+  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling;
+  open PR #1098 implements it as `remaining_size` (plain bytes) on value backends — every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit (unset by default);
+  the variant with a per-registration `should_split` judged against a log2-bytes level was closed in its favor.
   Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
   whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.
   Records whose class has pickle hooks are stored whole (no field-level dedup);
