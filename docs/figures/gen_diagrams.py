@@ -3,9 +3,10 @@
 Outputs:
   dedup_forest.svg     -- two nested values -> flat deduplicated forest of entries
   remaining_depth.svg  -- how remaining_depth partitions a tree into entries
+  remaining_size.svg   -- how remaining_size partitions the same tree
   special_cases.svg    -- opaque objects (depth inf), namedtuples (depth 0), empty containers
 
-Run as a script (``python gen_diagrams.py``) this writes the three SVGs next to
+Run as a script (``python gen_diagrams.py``) this writes the four SVGs next to
 itself, with real digest labels computed by ``real_hashes()``: the depicted
 layouts are built in actual ``ValueMemory`` stores and each entry key is
 shortened with fleche's own ``shrink``.  Because digests are content-addressed,
@@ -16,7 +17,8 @@ Hash injection: each figure function takes an optional ``hashes`` mapping of
 entry anchors to short digest strings, rendered as small mono labels next to
 the corresponding storage-entry blob.  Omitted anchors get no label, so a
 subset is fine.  Content addressing means an entry's digest is the same at
-every remaining_depth, so one mapping serves all four panels.
+every remaining_depth and remaining_size, so one mapping serves the panels of
+both figures.
 
   svg_dedup(hashes={"xs": ..., "ys": ..., "shared": ...})
       defaults to the placeholder digests shown in the figure.
@@ -248,10 +250,10 @@ def poly(ox, oy, *names):
     return pts
 
 
-def panel(ox, oy, depth, count, blobs, blue_edges, trims=None, hashes=None):
+def panel(ox, oy, title, count, blobs, blue_edges, trims=None, hashes=None):
     """blobs: list of ``(anchor, polylines)`` — anchor is the node the entry is
     stored under; when *hashes* provides a digest for it, a label is drawn."""
-    out = [text(ox + 2, oy + 16, f"remaining_depth = {depth}", 13, INK, mono=True, weight="600"),
+    out = [text(ox + 2, oy + 16, title, 13, INK, mono=True, weight="600"),
            text(ox + 288, oy + 16, count, 12, BLUE_DEEP, anchor="end", weight="600")]
     borders, fills = [], []
     for _, polylines in blobs:
@@ -285,7 +287,10 @@ def panel(ox, oy, depth, count, blobs, blue_edges, trims=None, hashes=None):
     return out
 
 
-def svg_depth(hashes=None, background=True):
+def svg_partitions(badges, rule, panels, hashes=None, background=True):
+    """The reference tree with per-node *badges* and a *rule* box on the left,
+    and a 2x2 grid of *panels* on the right, each ``(title, count, blobs_fn,
+    blue_edges)`` partitioning the same tree into storage entries."""
     W, H = 1000, 626
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
            f'font-family="{SANS}">', GEN_NOTE, DEFS]
@@ -293,7 +298,7 @@ def svg_depth(hashes=None, background=True):
         out.append(f'<rect width="{W}" height="{H}" fill="{SURFACE}"/>')
     out.append('<g transform="translate(0,-64)">')
 
-    # ---- left: reference tree with depth badges
+    # ---- left: reference tree with badges
     out.append(text(24, 112, "The value", 13, INK, weight="600"))
     out.append(text(24, 132, "[[1, 2], [3, [4, 5]]]", 13, INK, mono=True))
 
@@ -311,17 +316,17 @@ def svg_depth(hashes=None, background=True):
             out.append(container_node(x, y, w=36, h=24, fs=11))
         else:
             out.append(scalar_node(x, y, SCALAR_LBL[nm], r=13, fs=12))
-    depths = {"root": 3, "L": 1, "R": 2, "1": 0, "2": 0, "3": 0, "S": 1, "4": 0, "5": 0}
     badge_pos = {"root": (186, 168, "start"), "L": (60, 240, "end"), "R": (266, 240, "start"),
                  "1": (50, 345, "middle"), "2": (120, 345, "middle"), "3": (200, 345, "middle"),
                  "S": (299, 312, "start"), "4": (216, 384, "end"), "5": (332, 384, "start")}
     for nm, (x, y, anchor) in badge_pos.items():
-        out.append(badge(x, y, f"d={depths[nm]}", anchor))
+        out.append(badge(x, y, badges[nm], anchor))
 
     # rule box
-    out.append(f'<rect x="24" y="430" width="306" height="58" rx="8" fill="{NEUTRAL}"/>')
-    out.append(text(36, 453, "depth &lt; remaining_depth &#8594; inline in parent", 11.5, INK2, mono=True))
-    out.append(text(36, 473, "depth &#8805; remaining_depth &#8594; entry of its own", 11.5, INK2, mono=True))
+    box_h = 18 + 20 * len(rule)
+    out.append(f'<rect x="24" y="430" width="306" height="{box_h}" rx="8" fill="{NEUTRAL}"/>')
+    for i, rule_line in enumerate(rule):
+        out.append(text(36, 453 + 20 * i, rule_line, 11.5, INK2, mono=True))
 
     # legend
     b, f = blob_paths([[(34, 543), (64, 543)]], width=22)
@@ -333,33 +338,75 @@ def svg_depth(hashes=None, background=True):
     out.append(text(80, 607, "inlined child (same entry)", 11.5, INK2))
 
     # ---- right: 2x2 grid of partitions
-    grid = [(370, 100, 0), (690, 100, 1), (370, 400, 2), (690, 400, 3)]
-    spec = {
-        0: ("9 entries",
-            lambda ox, oy: [(n, [poly(ox, oy, n)]) for n in MINI],
-            set(EDGES), None),
-        1: ("4 entries",
-            lambda ox, oy: [("root", [poly(ox, oy, "root")]),
-                            ("L", [poly(ox, oy, "1", "L", "2")]),
-                            ("R", [poly(ox, oy, "3", "R")]),
-                            ("S", [poly(ox, oy, "4", "S", "5")])],
-            {("root", "L"), ("root", "R"), ("R", "S")}, None),
-        2: ("2 entries",
-            lambda ox, oy: [("root", [poly(ox, oy, "1", "L", "2"), poly(ox, oy, "L", "root")]),
-                            ("R", [poly(ox, oy, "3", "R"), poly(ox, oy, "4", "S", "5"),
-                                   poly(ox, oy, "R", "S")])],
-            {("root", "R")}, None),
-        3: ("1 entry",
-            lambda ox, oy: [("root", [poly(ox, oy, a, b) for a, b in EDGES])],
-            set(), None),
-    }
-    for ox, oy, d in grid:
-        count, blobs_fn, blue, trims = spec[d]
-        out += panel(ox, oy, d, count, blobs_fn(ox, oy), blue, trims, hashes)
+    grid = [(370, 100), (690, 100), (370, 400), (690, 400)]
+    for (ox, oy), (title, count, blobs_fn, blue) in zip(grid, panels):
+        out += panel(ox, oy, title, count, blobs_fn(ox, oy), blue, None, hashes)
 
     out.append("</g>")
     out.append("</svg>")
     return "\n".join(out)
+
+
+def svg_depth(hashes=None, background=True):
+    depths = {"root": 3, "L": 1, "R": 2, "1": 0, "2": 0, "3": 0, "S": 1, "4": 0, "5": 0}
+    rule = ["depth &lt; remaining_depth &#8594; inline in parent",
+            "depth &#8805; remaining_depth &#8594; entry of its own"]
+    panels = [
+        ("remaining_depth = 0", "9 entries",
+         lambda ox, oy: [(n, [poly(ox, oy, n)]) for n in MINI],
+         set(EDGES)),
+        ("remaining_depth = 1", "4 entries",
+         lambda ox, oy: [("root", [poly(ox, oy, "root")]),
+                         ("L", [poly(ox, oy, "1", "L", "2")]),
+                         ("R", [poly(ox, oy, "3", "R")]),
+                         ("S", [poly(ox, oy, "4", "S", "5")])],
+         {("root", "L"), ("root", "R"), ("R", "S")}),
+        ("remaining_depth = 2", "2 entries",
+         lambda ox, oy: [("root", [poly(ox, oy, "1", "L", "2"), poly(ox, oy, "L", "root")]),
+                         ("R", [poly(ox, oy, "3", "R"), poly(ox, oy, "4", "S", "5"),
+                                poly(ox, oy, "R", "S")])],
+         {("root", "R")}),
+        ("remaining_depth = 3", "1 entry",
+         lambda ox, oy: [("root", [poly(ox, oy, a, b) for a, b in EDGES])],
+         set()),
+    ]
+    return svg_partitions({n: f"d={d}" for n, d in depths.items()}, rule, panels,
+                          hashes, background)
+
+
+# ------------------------------------------------- SVG 2b: remaining_size
+
+def svg_size(hashes=None, background=True):
+    """The tree of :func:`svg_depth`, split by size with depth out of the way.
+
+    Badges give each node's size with everything inlined: a scalar counts a
+    word (8), a list the sum of its children.  A child stored apart adds 0.
+    """
+    sizes = {"root": 40, "L": 16, "R": 24, "1": 8, "2": 8, "3": 8, "S": 16, "4": 8, "5": 8}
+    rule = ["size &lt; remaining_size &#8594; inline in parent",
+            "size &#8805; remaining_size &#8594; entry of its own",
+            "a child with its own entry adds 0"]
+    panels = [
+        ("remaining_size = 8", "6 entries",
+         lambda ox, oy: [("root", [poly(ox, oy, "L", "root", "R", "S")])]
+         + [(n, [poly(ox, oy, n)]) for n in "12345"],
+         {("L", "1"), ("L", "2"), ("R", "3"), ("S", "4"), ("S", "5")}),
+        ("remaining_size = 16", "3 entries",
+         lambda ox, oy: [("root", [poly(ox, oy, "root", "R", "3")]),
+                         ("L", [poly(ox, oy, "1", "L", "2")]),
+                         ("S", [poly(ox, oy, "4", "S", "5")])],
+         {("root", "L"), ("R", "S")}),
+        ("remaining_size = 24", "2 entries",
+         lambda ox, oy: [("root", [poly(ox, oy, "1", "L", "2"), poly(ox, oy, "L", "root")]),
+                         ("R", [poly(ox, oy, "3", "R"), poly(ox, oy, "4", "S", "5"),
+                                poly(ox, oy, "R", "S")])],
+         {("root", "R")}),
+        ("remaining_size = 40", "1 entry",
+         lambda ox, oy: [("root", [poly(ox, oy, a, b) for a, b in EDGES])],
+         set()),
+    ]
+    return svg_partitions({n: f"s={v}" for n, v in sizes.items()}, rule, panels,
+                          hashes, background)
 
 
 # ------------------------------------------------- SVG 3: special cases
@@ -601,6 +648,7 @@ if __name__ == "__main__":
     dedup_h, depth_h, special_h = real_hashes()
     figures = {"dedup_forest.svg": (svg_dedup, dedup_h),
                "remaining_depth.svg": (svg_depth, depth_h),
+               "remaining_size.svg": (svg_size, depth_h),
                "special_cases.svg": (svg_special, special_h)}
     plain = {}
     for name, (fn, h) in figures.items():
