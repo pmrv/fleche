@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.1](https://github.com/pmrv/fleche/compare/0.26.0...0.26.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **query:** honour hash_version/hash_module in .query() ([#1118](https://github.com/pmrv/fleche/issues/1118)) ([ec4d85d](https://github.com/pmrv/fleche/commit/ec4d85dd1fb65d2642aa6bc26497be125dbf4c9b))
+
 ## [0.26.0](https://github.com/pmrv/fleche/compare/0.25.0...0.26.0) (2026-11-19)
 
 
