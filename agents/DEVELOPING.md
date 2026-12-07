@@ -407,7 +407,6 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);
-#916 `.query()` with `hash_version=False`/`hash_module=False` (fix open in PR #1118);
 #918 destructuring ignores digest hooks;
 #1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
 also #790).
