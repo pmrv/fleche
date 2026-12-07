@@ -176,13 +176,12 @@ on a hit: lists and tuples keep their element order, and a mended dict keeps
 the insertion order the stored value had.
 
 "Any depth" is not a figure of speech, and no storage setting narrows it.  A
-``Path`` matches no destructurer, so it takes the depth-∞ treatment every
-opaque value gets (:doc:`/storage/destructuring`): it is always written out as
-its own stored entry rather than inlined into the container above it — and
-being written out is exactly what hands it to the content machinery.  The
-``remaining_depth`` and ``remaining_size`` knobs only decide how eagerly
-*destructurable* nodes are split into separate entries, so they cannot put a
-path out of reach however they are set.
+``Path`` is itself on that list: wherever destructuring reaches one, it is read
+into a file or directory record.  The ``remaining_depth`` and
+``remaining_size`` knobs only decide whether that record (and the file bodies
+inside it) gets an entry of its own or is inlined into the container above it
+— content treatment either way, so they cannot put a path out of reach however
+they are set.
 
 Three caveats specific to nesting:
 
@@ -226,11 +225,15 @@ with :func:`~fleche.storage.destructuring.register_destructurer` — see
 Deduplication
 -------------
 
-File bodies are stored once per unique byte-content — shared across file
-names, across directories, and with plain ``bytes`` values.  Renaming a file
-and re-caching adds a tiny name record, never a second copy of the bytes.  If
-you want *keys* (not just storage) to ignore the name too, return ``bytes``
-instead of a ``Path``; that is the content-only escape hatch.
+A file body big enough to reach the value store's ``remaining_size`` is stored
+once per unique byte-content — shared across file names, across directories,
+and with plain ``bytes`` values — and renaming such a file and re-caching adds a
+tiny name record, never a second copy of the bytes.  Smaller bodies, and every
+body when ``remaining_size`` is unset, are kept inside their file or directory
+record, the way any small leaf is kept inside its container
+(:doc:`/storage/destructuring`).  If you want *keys* (not just storage) to
+ignore the name too, return ``bytes`` instead of a ``Path``; that is the
+content-only escape hatch.
 
 .. _file-remote-caches:
 

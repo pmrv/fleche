@@ -348,12 +348,14 @@ def _path_content_digest(path) -> Digest:
     """Content-only digest of a path: a file as its bytes, a directory as its
     ``{name: child}`` tree (the directory's own name excluded).
 
-    This mirrors exactly what :class:`~fleche.storage.paths.PathValueMixin`
-    stores for a file's content blob and for a :class:`DirectoryBlob`, so a
-    directory tree and a standalone file agree on their children's digests.  A
+    This is the digest of the record :mod:`fleche.storage.paths` reads the
+    path into, built straight from the filesystem: a directory digests like
+    its :class:`~fleche.storage.paths.DirectoryBlob`, whose ``underlying()`` is
+    ``("DirectoryBlob", {name: entry})``, and a digest stands in for the value it
+    names, so it does not matter which entries a store keeps inline.  A
     *standalone* file additionally carries its basename (see the ``Path`` arm of
-    :func:`_digest_bytes`); inside a directory the name lives in the parent's
-    ``contents`` key, so only the content matters here.
+    :func:`_digest_bytes`); inside a directory the name is the parent's key, so
+    only the content matters here.
     """
     if path.is_file():
         return digest(path.read_bytes())
@@ -457,11 +459,11 @@ def _digest_bytes(value: Any) -> bytes:
             # extension) matter, but the content deduplicates.  A *directory* is
             # identified by its tree alone — its own (often incidental, e.g. a
             # temp dir) root name is dropped, though child names are kept.  Both
-            # mirror exactly what PathValueMixin stores, preserving the
-            # digest(path) == values.save(path) invariant on which cache lookups
-            # of path-valued arguments/results depend.  The "FileBlob" /
-            # "DirectoryBlob" salts MUST match
-            # fleche.storage.paths.{FileBlob,DirectoryBlob}.__digest__.
+            # are the digest of the FileBlob / DirectoryBlob record
+            # fleche.storage.paths destructures the path into, which keeps
+            # digest(path) == values.save(path), the invariant cache lookups of
+            # path-valued arguments/results depend on.  The "FileBlob" /
+            # "DirectoryBlob" salts MUST match those records' ``underlying()``.
             #
             # Reading can fail for reasons that have nothing to do with the
             # value being unsuitable — permissions, EIO, a network mount that

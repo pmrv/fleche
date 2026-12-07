@@ -9,6 +9,7 @@ import tempfile
 import weakref
 
 from . import base
+from .destructuring import Digested, register_destructurer
 from .. import _attrs
 from .. import digest
 
@@ -177,27 +178,54 @@ class TempPath(type(Path())):  # ty: ignore[unsupported-base]
             return cls._adopt_live_root(super()._from_parts(args))
 
 
-class FileBlob(base.ChildItems):
-    """A stored file: a basename paired with a reference to its content.
 
-    A file is identified by *(name, content)*.  The content ``bytes`` are stored
-    once under their own content digest — so identical bodies deduplicate across
-    names, and even with plain ``bytes`` values — and this small record pairs
-    that content reference with the file's basename.  On load it materializes at
-    ``<tempdir>/<name>`` so ``.name`` / ``.suffix`` / ``.stem`` are faithful, and
-    a downstream consumer receives an ordinary ``Path`` with the right name.
+# ---- path records -----------------------------------------------------------
+#
+# A Path is destructured like any container: the predicate registered at the
+# bottom of this module hands it to the sunder below, which reads it into a
+# FileBlob / DirectoryBlob record.  From there it is ordinary destructuring:
+# children are interned (and stored apart or inlined by the store's depth and
+# size policy), records hash transparently through ``underlying()``, gc follows
+# ``child_items()``, and ``mend`` turns a loaded record back into a path.
 
-    To store file content *without* a name (content only, maximal reuse), return
-    the plain ``bytes`` instead of a ``Path``.
 
-    Plain ``__dict__`` (no ``__slots__``) so H5 can reconstruct it; the
-    ``"FileBlob"`` salt in :meth:`__digest__` MUST match ``fleche.digest``'s file
-    ``Path`` arm.
+def _write(storage: Any, target: Path, entry: Any) -> None:
+    """Write one directory entry or file body to *target*.
+
+    *entry* is what the record holds for it: the body inline (``bytes``), a
+    subdirectory inline (:class:`DirectoryBlob`), or the :class:`~fleche.digest.Digest`
+    of either, stored apart.  A stored entry is read with the backend's ``get``
+    rather than ``load``: loading would mend a subdirectory into a temp tree of
+    its own, while here it has to be written into its parent's.
+    """
+    if isinstance(entry, digest.Digest):
+        entry = storage.get(entry)
+    if isinstance(entry, DirectoryBlob):
+        entry._write_into(storage, target)
+    elif isinstance(entry, (bytes, bytearray)):
+        target.write_bytes(entry)
+    else:
+        raise TypeError(
+            f"path entry {target.name!r} resolved to unexpected type {type(entry).__name__}"
+        )
+
+
+class FileBlob(Digested):
+    """A stored file: its basename paired with its content.
+
+    A file is identified by *(name, content)*.  The content is a child like any
+    other: inlined as ``bytes``, or stored apart under its own digest once the
+    store's ``remaining_size`` says it is big enough, where it deduplicates with
+    every other file — and every plain ``bytes`` value — holding the same body.
+    On load it materializes at ``<tempdir>/<name>`` so ``.name`` / ``.suffix`` /
+    ``.stem`` are faithful.
+
+    Plain ``__dict__`` (no ``__slots__``) so H5 can reconstruct it.
     """
 
-    def __init__(self, name, content):
+    def __init__(self, name: str, content: Any):
         self.name = name
-        self.content = content  # Digest of the file's content bytes
+        self.content = content  # bytes inline, or the Digest of the stored bytes
 
     def __eq__(self, other):
         return isinstance(other, FileBlob) and (self.name, self.content) == (
@@ -205,121 +233,122 @@ class FileBlob(base.ChildItems):
             other.content,
         )
 
-    __hash__ = None  # mutable; not intended as a dict key
-
-    def child_items(self) -> list[tuple[str, Any]]:
-        """One slot: the content blob, labelled with the basename it belongs to."""
-        return [(self.name, self.content)]
-
-    def __digest__(self):
-        return digest.digest(("FileBlob", self.name, self.content))
+    def __hash__(self):
+        # A path can be a dict key, so its record, inlined in the key's place, must hash.
+        return hash((FileBlob, self.name, self.content))
 
     def __repr__(self):
         return f"FileBlob({self.name!r}, {self.content!r})"
 
+    def underlying(self):
+        # The "FileBlob" salt keeps a file from digesting like a bare
+        # (name, content) tuple; fleche.digest's Path arm builds the same shape.
+        return ("FileBlob", self.name, self.content)
 
-class DirectoryBlob(base.ChildItems):
-    """A stored directory: ``{name: content_ref}``, keyed by its tree alone.
+    def child_items(self) -> list[tuple[str, Any]]:
+        """One slot: the content, labelled with the basename it belongs to."""
+        return [(self.name, self.content)]
 
-    A directory's *root* name is **not** part of its identity — directories hash
-    by their content (the tree) — but its child names are (they are the dict
-    keys).  Each child is a content reference: a file child to its content
-    ``bytes``, a subdirectory child to its own :class:`DirectoryBlob`.  A
-    reloaded directory is therefore named by its digest, its children by their
-    real names.
+    def mend(self, storage) -> Path:
+        target = TempPath.mkdtemp() / self.name
+        _write(storage, target, self.content)
+        return target
 
-    Stored verbatim by :class:`~fleche.storage.destructuring.DestructuringMixin`
-    (not a dict subclass, not a dataclass, so no match arm catches it).
-    Kept as a plain ``__dict__``-backed class (no ``__slots__``): some backends
-    reconstruct via ``obj.__dict__.update(state)`` (e.g. bagofholding's H5
-    unpacker), which a slots-only object cannot satisfy.
+    @classmethod
+    def _slots(cls, value: Path) -> list[tuple[str, bytes]]:
+        return [(value.name, value.read_bytes())]
+
+    @classmethod
+    def _rebuild_plain(cls, value: Path, labels: tuple, children: tuple) -> "FileBlob":
+        # There is no plain form to fall back to (a bare Path would store a
+        # name, not a file), so with or without references it is the record.
+        ((name,), (content,)) = labels, children
+        return cls(name, content)
+
+    _rebuild_digest = _rebuild_plain
+
+
+class DirectoryBlob(Digested):
+    """A stored directory: ``{name: entry}``, identified by its tree alone.
+
+    The directory's own name is **not** part of its identity, its children's
+    names are.  A file entry is the file's content (``bytes``, or their digest),
+    a subdirectory entry is its own :class:`DirectoryBlob` (inline, or its
+    digest).  A reloaded directory is therefore named by its digest, its
+    children by their real names.
+
+    Plain ``__dict__`` (no ``__slots__``) so H5 can reconstruct it.
     """
 
-    def __init__(self, contents):
+    def __init__(self, contents: Mapping[str, Any]):
         self.contents = dict(contents)
 
     def __eq__(self, other):
         return isinstance(other, DirectoryBlob) and self.contents == other.contents
 
-    __hash__ = None  # mutable; not intended as a dict key
+    def __hash__(self):
+        return hash((DirectoryBlob, frozenset(self.contents.items())))
+
+    def __repr__(self):
+        return f"DirectoryBlob({self.contents!r})"
+
+    def underlying(self):
+        # The "DirectoryBlob" salt keeps a tree from digesting like a bare
+        # {name: entry} dict; fleche.digest's Path arm builds the same shape.
+        return ("DirectoryBlob", self.contents)
 
     def child_items(self) -> list[tuple[str, Any]]:
         """One slot per directory entry, labelled with its basename."""
         return list(self.contents.items())
 
-    def __digest__(self):
-        # Digest a (type_name, payload) tuple — the codebase idiom for custom
-        # digests.  The "DirectoryBlob" element salts the hash so this is not
-        # digest-equal to a plain dict carrying the same {name: Digest} mapping.
-        return digest.digest(("DirectoryBlob", self.contents))
+    def mend(self, storage) -> Path:
+        # No stored root name: materialize under the tree's digest.
+        root = TempPath.mkdtemp() / str(digest.digest(self))
+        self._write_into(storage, root)
+        return root
 
-    def __repr__(self):
-        return f"DirectoryBlob({self.contents!r})"
-
-
-class PathValueMixin(base.ValueStorage):
-    """Convert :class:`~pathlib.Path` values to blobs (and back).
-
-    A **file** is stored as its content ``bytes`` (deduplicated under the content
-    digest) wrapped in a :class:`FileBlob` carrying the basename — so files are
-    keyed by *(name, content)* and a cache hit returns a path with its real name.
-    A **directory** is stored as a :class:`DirectoryBlob` keyed by its tree only;
-    its root name is dropped (a reloaded directory is named by its digest, its
-    children by their real names).  Plain ``bytes`` are the way to store file
-    content without a name.
-
-    The traversal never goes through ``self.save`` / ``self.load`` — every
-    storage call uses ``super()`` — so this mixin composes cleanly with
-    :class:`~fleche.storage.destructuring.DestructuringMixin` above it without
-    load-context ambiguity.  Compose **below** ``DestructuringMixin`` in the MRO
-    so ``super().save`` from Destructure's recursion lands here for nested Paths.
-    """
-
-    def save(self, value: Any, key: digest.Digest | None = None) -> digest.Digest:
-        if isinstance(value, Path):
-            if value.is_file():
-                # Content deduplicates as plain bytes; the FileBlob record adds
-                # the name (the file's key is digest(name, content)).
-                content = super().save(value.read_bytes())
-                return super().save(FileBlob(value.name, content), key)
-            if value.is_dir():
-                return super().save(self._build(value), key)
-        return super().save(value, key)
-
-    def _build(self, p: Path) -> DirectoryBlob:
-        contents = {}
-        for child in sorted(p.iterdir()):
-            if child.is_file():
-                contents[child.name] = super().save(child.read_bytes())
-            elif child.is_dir():
-                contents[child.name] = super().save(self._build(child))
-        return DirectoryBlob(contents)
-
-    def load(self, key: digest.Digest | str) -> Any:
-        value = super().load(key)
-        if isinstance(value, FileBlob):
-            # Materialize at <tempdir>/<name> so the basename round-trips.
-            ((name, content),) = value.child_items()
-            target = TempPath.mkdtemp() / name
-            target.write_bytes(super().load(content))
-            return target
-        if isinstance(value, DirectoryBlob):
-            # No stored root name — materialize under the digest (mangled root).
-            path = TempPath.mkdtemp() / str(key)
-            self._materialize(path, value)
-            return path
-        return value
-
-    def _materialize(self, path: Path, blob: DirectoryBlob) -> None:
+    def _write_into(self, storage: Any, path: Path) -> None:
         path.mkdir()
-        for name, child_ref in blob.child_items():
-            child = super().load(child_ref)
-            if isinstance(child, DirectoryBlob):
-                self._materialize(path / name, child)
-            elif isinstance(child, (bytes, bytearray)):
-                (path / name).write_bytes(child)
-            else:
-                raise TypeError(
-                    f"directory entry {name!r} resolved to unexpected type "
-                    f"{type(child).__name__}"
-                )
+        for name, entry in self.contents.items():
+            _write(storage, path / name, entry)
+
+    @classmethod
+    def sunder(cls, intern, value: Path):
+        result, depth, size = super().sunder(intern, value)
+        if not isinstance(result, DirectoryBlob):
+            # An empty directory has no slots, and Digested.sunder hands back
+            # the value itself for those; the record is what has to be stored.
+            result = cls({})
+        return result, depth, size
+
+    @classmethod
+    def _slots(cls, value: Path) -> list[tuple[str, Any]]:
+        # Files enter as their bytes (inside a directory the name is the key, so
+        # only the content is the child), subdirectories as Paths, which come
+        # back through the path destructurer.  Anything else (sockets, fifos,
+        # broken links) is skipped, as fleche.digest skips it.
+        return [
+            (child.name, child.read_bytes() if child.is_file() else child)
+            for child in sorted(value.iterdir())
+            if child.is_file() or child.is_dir()
+        ]
+
+    @classmethod
+    def _rebuild_plain(cls, value: Path, labels: tuple, children: tuple) -> "DirectoryBlob":
+        return cls(dict(zip(labels, children)))
+
+    _rebuild_digest = _rebuild_plain
+
+
+def _sunder_path(intern, value: Path):
+    """The destructurer for :class:`~pathlib.Path`: a file or directory becomes its record."""
+    if value.is_file():
+        return FileBlob.sunder(intern, value)
+    if value.is_dir():
+        return DirectoryBlob.sunder(intern, value)
+    raise base.SaveError(
+        f"cannot store {str(value)!r}: only existing files and directories can be stored"
+    )
+
+
+register_destructurer(lambda v: isinstance(v, Path), _sunder_path)

@@ -332,7 +332,7 @@ class RemotePathUnsupported(SaveError):
     """Raised when a :class:`~pathlib.Path` would cross the SSH boundary.
 
     Path values are stored **by content** (see
-    :class:`~fleche.storage.paths.PathValueMixin`), but the RPC ships values
+    :mod:`fleche.storage.paths`), but the RPC ships values
     by cloudpickle, and a pickled ``Path`` is just its *string*.  Letting one
     through would hand the server a name to resolve against its **own**
     filesystem: it stores whatever happens to sit at that location — a

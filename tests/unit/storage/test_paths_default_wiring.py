@@ -1,14 +1,15 @@
 """Path-by-content storage through the *default* value storages.
 
 The committed ``test_paths.py`` exercises a hand-built ``PathDM`` over
-``MemoryBackend`` only.  These tests prove that wiring ``PathValueMixin`` into
-the real default classes (``ValueMemory``, ``ValuePickleFile``,
-``ValueBagOfHoldingH5File``) actually works end-to-end — in particular that the
+``MemoryBackend`` only.  These tests prove that paths, destructured like any
+container, work end-to-end through the real default classes (``ValueMemory``,
+``ValuePickleFile``, ``ValueBagOfHoldingH5File``) — in particular that the
 ``FileBlob`` (name, content) records, ``DirectoryBlob`` trees, and plain-bytes
 content survive each backend's serialization (pickle, H5), not just in-memory
 deepcopy.
 """
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ from fleche.storage import (
     ValuePickleFile,
     ValueBagOfHoldingH5File,
     CallMemory,
-    PathValueMixin,
+    DestructuringMixin,
 )
 from fleche.storage.destructuring import DigestedMapping
 
@@ -49,21 +50,14 @@ def _relmap(root: Path) -> dict[str, bytes]:
     }
 
 
-# ---- the default value storages carry PathValueMixin ---------------------
+# ---- the default value storages destructure paths ------------------------
 
 @pytest.mark.parametrize(
     "cls", [ValueMemory, ValuePickleFile, ValueBagOfHoldingH5File]
 )
-def test_default_value_storage_has_path_mixin_in_mro(cls):
-    assert PathValueMixin in cls.__mro__
-    names = [c.__name__ for c in cls.__mro__]
-    # PathValueMixin sits between DestructuringMixin and ValueMixin so
-    # Destructure's recursion lands on it, and it stores blobs via ValueMixin.
-    assert (
-        names.index("DestructuringMixin")
-        < names.index("PathValueMixin")
-        < names.index("ValueMixin")
-    )
+def test_default_value_storage_destructures(cls):
+    # Paths are a destructurer, so a destructuring store needs nothing more.
+    assert DestructuringMixin in cls.__mro__
 
 
 # ---- round-trips across every real backend -------------------------------
@@ -109,7 +103,8 @@ def test_path_nested_in_dict_roundtrip(value_storage, tmp_path):
 
 
 def test_content_addressed_file_dedup(value_storage, tmp_path):
-    """A file body shared by two directories is stored exactly once."""
+    """Past ``remaining_size``, a file body shared by two directories is stored exactly once."""
+    value_storage = dataclasses.replace(value_storage, remaining_size=1)
     shared = b"shared-body"
     one, two = b"one", b"two"
 
@@ -229,7 +224,7 @@ def test_downstream_consumer_needs_no_branching(tmp_path):
 
 def test_renaming_does_not_duplicate_the_content_blob(tmp_path):
     """Renaming a file (same bytes, new name) adds only a record, never re-stores the body."""
-    store = ValueMemory({})
+    store = ValueMemory({}, remaining_size=1024)
     body = b"the unchanging body" * 100
 
     original = tmp_path / "draft.txt"

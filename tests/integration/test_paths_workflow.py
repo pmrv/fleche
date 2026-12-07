@@ -6,11 +6,12 @@ directories via paths" scenario (see ``notebooks/Files.ipynb``) but assert
 counting body executions, and content-addressed deduplication is proven by
 inspecting the value store.
 
-Parametrized over an in-memory and an on-disk (pickle) cache so the opaque
+Parametrized over an in-memory and an on-disk (pickle) cache so the
 ``FileBlob`` / ``DirectoryBlob`` records are exercised through real
 serialization, not just deepcopy.
 """
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -124,7 +125,12 @@ def test_producer_consumer_chain_caches(paths_cache, tmp_path):
 
 
 def test_shared_file_body_is_deduplicated(paths_cache, tmp_path):
-    """A file body shared by two produced directories is reused, not re-stored."""
+    """Past ``remaining_size``, a file body shared by two produced directories is reused, not re-stored."""
+    # Bodies inline into their directory record by default; remaining_size=1
+    # gives each one an entry of its own, which is what makes them shareable.
+    paths_cache = dataclasses.replace(
+        paths_cache, values=dataclasses.replace(paths_cache.values, remaining_size=1)
+    )
     shared = b"shared-body"
     one, two = b"one-only", b"two-only"
 

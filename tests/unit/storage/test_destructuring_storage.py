@@ -521,25 +521,25 @@ def test_child_items_declares_every_slot_with_its_label():
     """
     ds = make_ds(remaining_depth=0)
 
-    iterable = ds.load_raw(ds.save([1, 2]))
+    iterable = ds.get(ds.save([1, 2]))
     assert isinstance(iterable, DigestedIterable)
     assert iterable.child_items() == [(None, digest(1)), (None, digest(2))]
 
     # Keys first, then values: a key stored under its own digest is a child too.
-    mapping = ds.load_raw(ds.save({1: [2, 3]}))
+    mapping = ds.get(ds.save({1: [2, 3]}))
     assert isinstance(mapping, DigestedMapping)
     assert mapping.child_items() == [(None, digest(1)), (None, digest([2, 3]))]
 
     # At the default depth a record keeps whichever slots were small enough to
     # inline, so this also pins "every slot, whether or not it holds a Digest".
     shallow = make_ds(remaining_depth=1)
-    fields = shallow.load_raw(shallow.save(Holder(small=7, big=[1, 2, 3])))
+    fields = shallow.get(shallow.save(Holder(small=7, big=[1, 2, 3])))
     assert isinstance(fields, DigestedDataclass)
     assert fields.child_items() == [("small", 7), ("big", digest([1, 2, 3]))]
 
     # Same for a mapping, whose halves inline independently: here the key is
     # written out and the value is not.
-    mixed = shallow.load_raw(shallow.save({("a", "b"): 1}))
+    mixed = shallow.get(shallow.save({("a", "b"): 1}))
     assert isinstance(mixed, DigestedMapping)
     assert mixed.child_items() == [(None, digest(("a", "b"))), (None, 1)]
 
@@ -691,9 +691,6 @@ def test_list_subclass_is_opaque(ds):
     assert loaded == ml
 
 
-# DirectoryBlob is now an opaque type owned by PathValueMixin (see
-# tests/unit/storage/test_paths.py for its end-to-end coverage).  DestructuringMixin
-# leaves it alone — no match arm catches it — so it has no presence here.
 # ---- Inlined wrappers ----
 #
 # A wrapper shallow enough to be inlined into its parent can still hold a
