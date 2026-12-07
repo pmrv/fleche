@@ -150,7 +150,8 @@ Contract for ``child_items``
 ----------------------------
 
 ``Digested`` inherits :class:`~fleche.storage.base.ChildItems`, the interface
-every record holding other stored entries implements.  Return one
+every record holding other stored entries implements — the path layer's
+``FileBlob`` and ``DirectoryBlob`` are the other implementors.  Return one
 ``(label, child)`` pair per slot the wrapper holds, where *child* is either an
 inlined plain value or the :class:`~fleche.digest.Digest` of a separately
 stored one; the *label* is free-form (``DigestedFields`` uses field names,

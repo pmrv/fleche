@@ -174,6 +174,9 @@ Values and calls are stored separately so call records are queryable without des
   `Cache.prepare` stashes argument values at once, and `save` only resolves the result;
   `CacheWrapper.prepare` delegates and rebinds `PreparedCall.cache = self` so wrapper policy governs the commit;
   read-only caches admit digest-only and reject at `save`.
+  Between `prepare` and `commit` the stashed values are referenced by no record, so `Cache.gc` seeds its reachable set from `call.in_flight_digests()`, a per-process registry of live `PreparedCall`s.
+  `gc` lists candidates, then reads the registry, then the records;
+  `commit` deregisters only after the record is filed, so a call committing mid-sweep is seen by one read or the other — keep that order.
   Wrappers are `CacheWrapper` (forwards everything) plus behaviour mixins;
   `ReadOnlyMixin` is field-free and base-free, goes **first** in the bases, and is the marker `remote._is_read_only` checks.
   `FilteringMixin` filters `load`/`_query` by a predicate;
@@ -281,13 +284,23 @@ Values and calls are stored separately so call records are queryable without des
   With the value backend's `remaining_size` set, a node is stored as its own entry once its size reaches it or its depth reaches `remaining_depth`, whichever comes first.
   `Digested` inherits `storage.base.ChildItems`: every record that holds other stored entries declares them once through the abstract `child_items()`, and the record-level `child_digests()` derives from it.
   `ValueStorage._raw_sub_digests` is one generic reader over that interface instead of a per-mixin `match`, so a wrapper registered via `register_destructurer` takes part in `gc`/`count_reuses` (#883, #905).
+- `paths.py` — `PathValueMixin` stores a `Path` by content, composed **below** `DestructuringMixin` and above `ValueMixin`.
+  A file is a `FileBlob(name, content digest)`, a directory a `DirectoryBlob({child name: digest})` with its own name left out, the content plain `bytes` entries;
+  `load` materializes them as `TempPath`s, whose temp tree lives while any path derived from it is referenced.
+  The `Path` arm of `digest` mirrors this exactly (`digest(path) == values.save(path)`), so change the two together, salts included.
+  A missing or unreadable path is `Indigestible`: the call runs uncached.
+  Only destructured containers hand a nested path to this layer;
+  inside an opaque value it is pickled as a name.
+  Both blobs are `ChildItems`.
+  `load` mends, so reference walks (`child_digests`, `count_reuses`, hence `gc`) read through `ValueStorage.load_raw` — reading through `load` there hides the blob's references and `gc` deletes the content.
+  `find_path` mirrors `digest`'s walk, not destructuring, and backs the `SshCache` guard: a `Path` never crosses the wire (`RemotePathUnsupported`), a path argument degrades to a digest-only reference and a path result to `Rejected`.
 - `thread_safe.py` — `SerializingMixin` and `PerKeyLockMixin` (striped locks keyed by the instance, so instances must be **hashable**) subclass `OperationContext` directly, so they attach at either layer.
   `_PicklableLock`/`_PicklableRLock` pickle without state — in-process only.
 
 **Composition:** concrete classes are `@dataclass(frozen=True)` composed by MRO, with locking already baked in — do not wrap them again: `Cache(PerKeyLockMixin, BaseCache)`,
 `CacheStack(PerKeyLockMixin, _MultiCache)`,
 `CachePool(ReadOnlyMixin, _MultiCache)`,
-`ValueMemory(PerKeyLockMixin, DestructuringMixin, ValueMixin, MemoryBackend)`,
+`ValueMemory(PerKeyLockMixin, DestructuringMixin, PathValueMixin, ValueMixin, MemoryBackend)`,
 `CallMemory(PerKeyLockMixin, CallMixin, MemoryBackend)` (file and HDF5 pairs follow the same pattern),
 `Sql(PerKeyLockMixin, CallStorage)`;
 `ValueVoid`/`CallVoid` have no lock.
@@ -374,7 +387,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 
 **Open design directions**
 
-- Concurrency (#444): `gc` #450, `expand` lock scope #453, gc vs in-flight `PreparedCall` #826;
+- Concurrency (#444): `gc` #450, `expand` lock scope #453, gc vs writers #826 (see `caches.py` for what is closed);
   `BackgroundSaveMixin` #447 for off-hot-path I/O.
 - Performance (#625, read its newest comment;
   #440): raw-bytes digests behind a `hash_version` bump, `blake2b` switch (#615), double cache+storage locking, HDF5 open per access, `Sql` fsync per key.
@@ -382,8 +395,8 @@ Git history is the changelog — no PR numbers, dates or release versions here.
   BLOB digests plus composite `WITHOUT ROWID` keys shrink it ~2.3×, with no `hash_version` bump, but existing DBs need a schema version and a copy migration.
 - Cold value tier for HPC (#552).
 - Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
-- Path handling (#516, #517, #522, #33): files stored by content, restored as `TempPath`s;
-  in progress on the `temppath` branch.
+- Path handling (#522): files are stored by content and restored as `TempPath`s (`storage/paths.py`);
+  open are paths over `SshCache` (refused today) and `PathValueMixin` composed without `DestructuringMixin`, whose blobs `gc` cannot follow.
 - Query expressiveness (#87, #82);
   eviction policies (#161, #6);
   digest dispatch registry (#333, #834);
@@ -404,7 +417,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
   `Digest` elements stay back-references, so a result that contains a `Digest` as data saves fine but can never be loaded (#1108 is the field report: `.load()` raises `KeyError`, or would silently return the wrong object on a key collision);
   whether that warrants a private marker type, a save-time refusal or a `str` conversion is undecided — the earlier census argued no caller returns digests as data, which #1108 disproves.
 
-**Known bugs**: #826 gc vs `PreparedCall`;
+**Known bugs**: #826 gc can still evict a value stored but not yet registered as in flight, or in flight in another process;
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);

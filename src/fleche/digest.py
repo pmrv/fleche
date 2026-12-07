@@ -2,6 +2,8 @@ import datetime
 import logging
 import dataclasses
 from numbers import Number
+import subprocess
+from pathlib import Path
 import threading
 import types
 import importlib.metadata
@@ -342,6 +344,29 @@ def digest(value: Any) -> Digest:
     return Digest(_digest_bytes(value).decode())
 
 
+def _path_content_digest(path) -> Digest:
+    """Content-only digest of a path: a file as its bytes, a directory as its
+    ``{name: child}`` tree (the directory's own name excluded).
+
+    This mirrors exactly what :class:`~fleche.storage.paths.PathValueMixin`
+    stores for a file's content blob and for a :class:`DirectoryBlob`, so a
+    directory tree and a standalone file agree on their children's digests.  A
+    *standalone* file additionally carries its basename (see the ``Path`` arm of
+    :func:`_digest_bytes`); inside a directory the name lives in the parent's
+    ``contents`` key, so only the content matters here.
+    """
+    if path.is_file():
+        return digest(path.read_bytes())
+    if path.is_dir():
+        contents = {
+            child.name: _path_content_digest(child)
+            for child in path.iterdir()
+            if child.is_file() or child.is_dir()
+        }
+        return digest(("DirectoryBlob", contents))
+    raise Indigestible("Can only digest files and folders!")
+
+
 def _digest_bytes(value: Any) -> bytes:
     """
     Returns bytes representing the SHA-256 digest of *value*.
@@ -427,6 +452,39 @@ def _digest_bytes(value: Any) -> bytes:
             return digested
         case bytes():
             m.update(value)
+        case Path():
+            # A *file* is identified by (basename, content): its name (and
+            # extension) matter, but the content deduplicates.  A *directory* is
+            # identified by its tree alone — its own (often incidental, e.g. a
+            # temp dir) root name is dropped, though child names are kept.  Both
+            # mirror exactly what PathValueMixin stores, preserving the
+            # digest(path) == values.save(path) invariant on which cache lookups
+            # of path-valued arguments/results depend.  The "FileBlob" /
+            # "DirectoryBlob" salts MUST match
+            # fleche.storage.paths.{FileBlob,DirectoryBlob}.__digest__.
+            #
+            # Reading can fail for reasons that have nothing to do with the
+            # value being unsuitable — permissions, EIO, a network mount that
+            # went away.  Those degrade to `Indigestible` like every other
+            # case in this arm, so the wrapper runs the call uncached instead
+            # of crashing it before the body ever executes.  A caller who
+            # genuinely needs the read to succeed will hit the same error on
+            # its own terms inside the function.
+            try:
+                if not value.exists():
+                    raise Indigestible("Only existing paths can be digested.")
+                if value.is_file():
+                    return _digest_bytes(
+                        ("FileBlob", value.name, _path_content_digest(value))
+                    )
+                elif value.is_dir():
+                    return _path_content_digest(value).encode()
+                else:
+                    raise Indigestible("Can only digest files and folders!")
+            except OSError as e:
+                # `Indigestible` is not an OSError, so the raises above pass
+                # through untouched.
+                raise Indigestible(f"Could not read {value}: {e}") from None
         case types.MethodType():
             # A bound method is its function plus the receiver it is bound to.
             # Leaving __self__ out would collide obj1.method with obj2.method —
@@ -481,6 +539,12 @@ def _digest_bytes(value: Any) -> bytes:
             m.update(_digest_bytes(value.__func__))
         case property():
             m.update(_digest_bytes((value.fget, value.fset, value.fdel)))
+        case subprocess.CompletedProcess():
+            m.update(
+                _digest_bytes(
+                    (value.args, value.returncode, value.stdout, value.stderr)
+                )
+            )
         case _ if isinstance(value, type) and value.__module__ == 'builtins':
             # Digest a built-in type (int, str, list, …) by its qualified name.
             # Restricted to the builtins module; user-defined types remain Indigestible.
