@@ -136,6 +136,29 @@ Both settings are set per value backend in your ``fleche.toml`` cache section;
 see :ref:`configuring-destructuring` in the configuration reference for the
 syntax and defaults.
 
+Folding by size
+---------------
+
+Depth ignores how big a value is.  With ``remaining_depth = 1`` a large array
+is inlined into its parent like an integer, so every entry that holds the array
+stores a copy of it.  The optional ``remaining_size`` setting of the value backend bounds that: a value gets an entry of its own once it holds about
+``remaining_size`` bytes.  A value holds its own bytes plus those of the
+children inlined into it.  A child with an entry of its own adds nothing, since
+its parent keeps only its digest.  Small values thus fold upward until together
+they are worth an entry, and a large one is stored once however many entries
+refer to it.
+
+A value gets an entry of its own when it reaches either limit,
+``remaining_depth`` or ``remaining_size``.  So entries come out about
+``remaining_size`` big only when ``remaining_depth`` is high enough not to split
+them first.
+
+Sizes are estimates, read from what is cheap and never by serializing.
+``bytes`` and ``str`` count their length, other scalars eight bytes, and
+containers only their children.  With the sister packages installed, numpy
+arrays count ``nbytes``, pandas containers ``memory_usage`` and ASE ``Atoms``
+the bytes of their per-atom arrays.
+
 Special cases
 -------------
 
