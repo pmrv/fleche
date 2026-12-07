@@ -287,7 +287,8 @@ Values and calls are stored separately so call records are queryable without des
 - `paths.py` — a `Path` is one more destructurer, registered at import: a file becomes a `FileBlob(name, content)`, a directory a `DirectoryBlob({child name: entry})` with its own name left out.
   Both are `Digested` records, so they go through the same `sunder`/`mend` as containers, and file bodies inline or get their own `bytes` entry by the store's `remaining_depth`/`remaining_size` like any leaf.
   There is no plain form to rebuild into: both `_rebuild_*` return the record, and an empty directory (no slots) still becomes one.
-  `mend` materializes them as `TempPath`s, whose temp tree lives while any path derived from it is referenced; a subdirectory stored apart is read with the backend's `get` and written into its parent's tree.
+  `mend` materializes them as `TempPath`s, whose temp tree lives while any path derived from it is referenced;
+  a subdirectory stored apart is read with the backend's `get` and written into its parent's tree.
   The `Path` arm of `digest` builds the records' `underlying()` shape from disk (`digest(path) == values.save(path)`), so change the two together, salts included.
   A missing or unreadable path is `Indigestible`: the call runs uncached.
   Inside an opaque value a path is pickled as a name.
@@ -395,7 +396,8 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Cold value tier for HPC (#552).
 - Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
 - Path handling (#522): files are stored by content and restored as `TempPath`s (`storage/paths.py`);
-  open are paths over `SshCache` (refused today; needs mending on the client, #829).
+  open are paths over `SshCache` (refused today;
+  needs mending on the client, #829).
 - Query expressiveness (#87, #82);
   eviction policies (#161, #6);
   digest dispatch registry (#333, #834);
