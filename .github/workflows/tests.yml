@@ -1,13 +1,16 @@
 
 name: Tests
 
-on: pull_request
+on:
+  pull_request:
+  push:
+    branches: [main]
 
 jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      run: ${{ steps.filter.outputs.run }}
+      run: ${{ github.event_name == 'push' || steps.filter.outputs.run }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@v3
@@ -17,6 +20,7 @@ jobs:
             run:
               - 'src/**'
               - 'tests/**'
+              - 'notebooks/**'
               - 'pyproject.toml'
               - '.github/workflows/tests.yml'
               - '.github/actions/**'
@@ -32,7 +36,7 @@ jobs:
     steps:
     - name: Skip notice
       if: needs.changes.outputs.run != 'true'
-      run: echo "No src/ or tests/ changes; skipping."
+      run: echo "No src/, tests/ or notebooks/ changes; skipping."
     - uses: actions/checkout@v5
       if: needs.changes.outputs.run == 'true'
       with:
