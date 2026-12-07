@@ -10,8 +10,6 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      # Pushes to main always run: that is the only place PRs merged one after
-      # another are tested together.
       run: ${{ github.event_name == 'push' || steps.filter.outputs.run }}
     steps:
       - uses: actions/checkout@v6
