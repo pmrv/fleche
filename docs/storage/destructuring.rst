@@ -35,43 +35,106 @@ The digest labels are real — the layouts in all figures on this page are built
 in code in the :doc:`Destructuring notebook <../notebooks/Destructuring>`,
 which reproduces every label shown here.
 
-The ``remaining_depth`` parameter
----------------------------------
+When a part gets an entry of its own
+------------------------------------
 
-How finely a value is split is controlled by the ``remaining_depth`` option of
-the value backend (integer, default ``1``).  Depth is measured *up from the
-leaves*: a scalar (a number, :class:`str`, :class:`bytes`, ``None``, a
-:mod:`datetime` date, time or timedelta, ``np.bool_``, ``pd.NA``, a
-:func:`~collections.namedtuple`) has depth 0,
-and a container has depth ``1 + max(child depths)``.  Note that this is not
-the distance from the root — two siblings can have different depths.
+Two settings of the value backend decide how finely a value is split, and they
+work alike.  Each measures every node from the leaves up and holds it against a
+limit: a node under both limits is inlined into its parent's entry, and a node
+that reaches either becomes an entry of its own, referenced by digest.  The
+top-level value always gets an entry.
 
-The rule is a single comparison:
+.. list-table::
+   :header-rows: 1
+   :stub-columns: 1
+   :widths: 20 35 45
 
-* a node whose depth is **less than** ``remaining_depth`` is inlined into its
-  parent's entry;
-* a node whose depth is **greater than or equal to** ``remaining_depth``
-  becomes an entry of its own, referenced by digest.
+   * -
+     - ``remaining_depth``
+     - ``remaining_size``
+   * - measures
+     - levels of nesting
+     - bytes held, estimated
+   * - a leaf
+     - 0
+     - its own size
+   * - a container
+     - ``1 + max(child depths)``
+     - the sum of its children's sizes; a child with an entry of its own adds 0
+   * - splits off at
+     - ``depth >= remaining_depth``
+     - ``size >= remaining_size``
+   * - bounds
+     - how deeply an entry nests
+     - how big an entry gets
+
+Both figures below split the same value, so their panels compare directly.
+Because entries are content-addressed, a value's digest does not depend on how
+it was split: the same value yields the same key under any setting, which is
+why one set of digest labels serves every panel.
+
+By depth
+^^^^^^^^
+
+Depth is measured *up from the leaves*: a scalar (a number, :class:`str`,
+:class:`bytes`, ``None``, a :mod:`datetime` date, time or timedelta,
+``np.bool_``, ``pd.NA``, a :func:`~collections.namedtuple`) has depth 0, and a
+container has depth ``1 + max(child depths)``.  This is not the distance from
+the root: two siblings can have different depths.
 
 .. image:: ../figures/remaining_depth.svg
    :alt: The same nested value partitioned into storage entries at
          remaining_depth 0, 1, 2, and 3.
    :width: 100%
 
-With ``remaining_depth = 0`` every node is stored separately — maximal
-splitting and maximal sharing between saves.  With the default
-``remaining_depth = 1`` scalars are inlined into their parent container, so a
-flat list of numbers is a single entry while nested sub-collections still
-split off.  Higher values produce fewer, larger entries and less structural
-sharing.  The top-level value always gets an entry, whatever the setting.
+With ``remaining_depth = 0`` every node is stored separately: maximal
+splitting and maximal sharing between saves.  With ``remaining_depth = 1``
+scalars are inlined into their parent container, so a flat list of numbers is
+a single entry while nested sub-collections still split off.  Higher values
+produce fewer, larger entries and less structural sharing.
 
-Because entries are content-addressed, a value's digest does not depend on how
-it was split: the same value saved under any ``remaining_depth`` yields the
-same key (which is why one set of digest labels serves all four panels above).
+Depth ignores how big a value is.  With ``remaining_depth = 1`` a large array
+is inlined into its parent like an integer, so every entry that holds the array
+stores a copy of it.
 
-``remaining_depth`` is set per value backend in your ``fleche.toml`` cache
-section — see :ref:`configuring-destructuring` in the configuration reference
-for the syntax.
+By size
+^^^^^^^
+
+Size is measured up from the leaves too: a node holds its own bytes plus those
+of the children inlined into it.  A child with an entry of its own adds
+nothing, since its parent keeps only its digest.  So small values fold upward
+until together they are worth an entry, and a large one gets an entry as soon
+as it is reached, and is stored once however many entries refer to it.
+
+.. image:: ../figures/remaining_size.svg
+   :alt: The same nested value partitioned into storage entries at
+         remaining_size 8, 16, 24, and 40.
+   :width: 100%
+
+Every scalar here counts 8 bytes.  At ``remaining_size = 8`` each scalar
+splits off, and the lists, left holding nothing, fold into the root.  At ``16``
+the two inner pairs split off, and ``[3, [4, 5]]``, holding only ``3`` once
+``[4, 5]`` is gone, folds into the root: a layout no ``remaining_depth``
+produces.  At ``24`` and ``40`` the layouts match depth 2 and 3.
+
+Sizes are estimates, read from what is cheap and never by serializing.
+``bytes`` and ``str`` count their length, other scalars eight bytes, and
+containers only their children.  With the sister packages installed, numpy
+arrays count ``nbytes``, pandas containers ``memory_usage`` and ASE ``Atoms``
+the bytes of their per-atom arrays.
+
+Both together
+^^^^^^^^^^^^^
+
+A node gets an entry of its own when it reaches either limit.  Size never keeps
+together what depth splits, so entries come out about ``remaining_size`` big
+only when ``remaining_depth`` is high enough not to split them first.  With
+``remaining_depth = 1``, for example, every list of the value above splits by
+depth whatever ``remaining_size`` says.
+
+Both settings are set per value backend in your ``fleche.toml`` cache section;
+see :ref:`configuring-destructuring` in the configuration reference for the
+syntax and defaults.
 
 Folding by size
 ---------------
@@ -99,7 +162,7 @@ the bytes of their per-atom arrays.
 Special cases
 -------------
 
-A few kinds of value deliberately break the depth pattern:
+A few kinds of value deliberately break the pattern:
 
 .. image:: ../figures/special_cases.svg
    :alt: Four panels showing opaque objects, depth-infinity propagation,
@@ -107,8 +170,9 @@ A few kinds of value deliberately break the depth pattern:
    :width: 100%
 
 **Opaque objects.**  Values with no registered destructurer — sets, arbitrary
-objects — are assigned depth ∞.  They can never be inlined and always get an
-entry of their own, at every ``remaining_depth``.
+objects — are assigned depth ∞ and count no size.  They can never be inlined
+and always get an entry of their own, at every ``remaining_depth`` and
+``remaining_size``.
 
 **∞ propagates upward.**  Since a container's depth is
 ``1 + max(child depths)``, a container holding an opaque value is depth ∞ as
@@ -122,11 +186,12 @@ installed, its types are opaque.
 :func:`~collections.namedtuple` is never taken apart: its constructor does not
 accept a single iterable the way :class:`tuple` does.  It counts as a scalar
 (depth 0) instead and inlines whole into its parent, fields included — even a
-field that would be opaque on its own.
+field that would be opaque on its own.  Its size counts its scalar fields
+only, so a large array in a namedtuple goes uncounted.
 
-**Empty containers.**  ``[]``, ``()``, and ``{}`` count as scalars (depth 0):
-there is nothing to split, so they inline with their parent like any other
-leaf.
+**Empty containers.**  ``[]``, ``()``, and ``{}`` count as scalars (depth 0,
+size 0): there is nothing to split, so they inline with their parent like any
+other leaf.
 
 **Records are rebuilt without construction.**  A destructured dataclass or
 attrs instance is read back via :py:meth:`object.__new__` plus

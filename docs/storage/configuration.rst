@@ -349,11 +349,12 @@ Key descriptions
     See `Multi-bagging (bagofholding_hdf)`_ below.
 
 ``remaining_depth``
-    (int, default ``1``) — destructuring depth; see `Destructuring`_ below.
+    (int, default ``1``) — split off values nested this deep; see
+    `Destructuring`_ below.
 
 ``remaining_size``
-    (int, bytes, default unset) — destructure by size as well as depth; see
-    `Destructuring`_ below.
+    (int, bytes, default unset) — split off values holding about this many
+    bytes; see `Destructuring`_ below.
 
 Multi-bagging (``bagofholding_hdf``)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -412,10 +413,16 @@ Most value backends (``"memory"``, ``"pickle"``, ``"cloudpickle"``,
 storage entries rather than storing them as one blob — see :doc:`destructuring`
 for the full explanation, with figures.
 
-The optional ``remaining_depth`` key (integer, default ``1``) controls the
-granularity; see :doc:`destructuring` for the depth rule.
+Two optional keys control the granularity, and a value gets an entry of its
+own once it reaches either:
 
-Example:
+``remaining_depth`` (integer, default ``1``)
+    how deeply a value nests, counted up from the leaves.
+``remaining_size`` (integer bytes, unset by default)
+    how many bytes a value holds, its inlined children included.
+
+See :doc:`destructuring` for both rules, with figures.  Splitting by depth
+alone:
 
 .. code-block:: toml
 
@@ -426,12 +433,9 @@ Example:
    calls.type = "cloudpickle"
    calls.root = "~/.cache/fleche/calls"
 
-The optional ``remaining_size`` key (integer, in bytes, unset by default)
-splits by size as well: a value gets an entry of its own once it holds about
-that many bytes, or once it reaches ``remaining_depth``; see
-:doc:`destructuring` for the size rule.  A file system's block size, often
-32 KiB, is a natural choice, since a smaller entry still occupies a whole
-block:
+Splitting by size, with ``remaining_depth`` raised so that depth does not split
+first.  A file system's block size, often 32 KiB, is a natural choice, since a
+smaller entry still occupies a whole block:
 
 .. code-block:: toml
 
