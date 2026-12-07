@@ -473,11 +473,11 @@ def test_sunder_fallback_on_type_error():
     mock_dc.is_dataclass = dc_mod.is_dataclass
 
     def intern_noop(v):
-        return v, 0
+        return v, 0, 0
 
     destr_mod._dataclasses = mock_dc
     try:
-        result, depth = DigestedDataclass.sunder(intern_noop, obj)
+        result, depth, _ = DigestedDataclass.sunder(intern_noop, obj)
     finally:
         destr_mod._dataclasses = original_dc
 
@@ -500,9 +500,9 @@ def test_sunder_fallback_on_attribute_error():
     object.__setattr__(obj, "x", 42)
 
     def intern_noop(v):
-        return v, 0
+        return v, 0, 0
 
-    result, depth = DigestedDataclass.sunder(intern_noop, obj)
+    result, depth, _ = DigestedDataclass.sunder(intern_noop, obj)
     assert depth == float("inf")
     assert result is obj
 

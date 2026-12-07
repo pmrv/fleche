@@ -154,9 +154,19 @@ digest_hooks = [
 ]
 
 
+def _pandas_size(value) -> int:
+    # Bytes-ish: memory_usage without deep is cheap, but object columns count
+    # their references only.
+    if isinstance(value, pd.DataFrame):
+        return int(value.memory_usage(index=True, deep=False).sum())
+    if isinstance(value, pd.Series):
+        return int(value.memory_usage(index=True, deep=False))
+    return int(value.memory_usage(deep=False))
+
+
 def _leaf(intern, value):
-    """Destructurer for an atomic value: depth 0, inlined like an ``int``."""
-    return value, 0
+    """Destructurer for a pandas container: depth 0, inlined like an ``int``."""
+    return value, 0, _pandas_size(value)
 
 
 def _is_pandas_container(value: Any) -> bool:

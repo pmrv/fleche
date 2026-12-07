@@ -277,6 +277,8 @@ Values and calls are stored separately so call records are queryable without des
   `_load_entry_points` registers them once, before the first `DestructuringMixin.save`, since destructuring decides before anything is digested and so cannot wait for digest's lazy entry-point load.
   fleche-numpy uses it for `dtype=object` arrays (`fleche_numpy.destructure.DigestedArray`) and makes other arrays without object fields leaves (depth 0);
   fleche-pandas makes `DataFrame`/`Series`/`Index` leaves, fleche-ase an `Atoms` without a live calculator (one other than `SinglePointCalculator`).
+  `intern` (`_intern_rec`) and every destructurer return `(result, depth, size)`: size travels up like depth, a bytes-ish estimate of what the value holds once inlined (its own plus its inlined children's, 0 when stored apart).
+  With the value backend's `remaining_size` set, a node is stored as its own entry once its size reaches it or its depth reaches `remaining_depth`, whichever comes first.
   `Digested` inherits `storage.base.ChildItems`: every record that holds other stored entries declares them once through the abstract `child_items()`, and the record-level `child_digests()` derives from it.
   `ValueStorage._raw_sub_digests` is one generic reader over that interface instead of a per-mixin `match`, so a wrapper registered via `register_destructurer` takes part in `gc`/`count_reuses` (#883, #905).
 - `thread_safe.py` — `SerializingMixin` and `PerKeyLockMixin` (striped locks keyed by the instance, so instances must be **hashable**) subclass `OperationContext` directly, so they attach at either layer.
@@ -390,8 +392,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Central SQL call index on HPC (#1047 is the field report and entry point): no compute fallback when the server is down, hosted-server tooling and its config write-back,
   `autostart` on shared cluster nodes.
 - Destructuring store layout (#1063 is the entry point — read its newest comments before touching `destructuring.py`): per-leaf value files dominate NFS write time.
-  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling;
-  open PR #1098 implements it as `remaining_size` (plain bytes) on value backends — every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit (unset by default);
+  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling — done as `remaining_size` (plain bytes, unset by default) on value backends: every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit, or its depth reaches `remaining_depth`;
   the variant with a per-registration `should_split` judged against a log2-bytes level was closed in its favor.
   Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
   whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.

@@ -254,7 +254,7 @@ Available storage types
      - In-memory dictionary
        (:class:`~fleche.storage.ValueMemory` / :class:`~fleche.storage.CallMemory`)
      - —
-     - ``remaining_depth`` *(value only)*
+     - ``remaining_depth``, ``remaining_size`` *(value only)*
    * - ``"void"``
      - No-op; discards all data
        (:class:`~fleche.storage.ValueVoid` / :class:`~fleche.storage.CallVoid`)
@@ -265,7 +265,7 @@ Available storage types
        (:class:`~fleche.storage.ValuePickleFile` / :class:`~fleche.storage.CallPickleFile`)
      - ``root``
      - ``compress``, ``compresslevel``,
-       ``secret_key``, ``remaining_depth`` *(value only)*
+       ``secret_key``, ``remaining_depth``, ``remaining_size`` *(value only)*
    * - ``"cloudpickle"``
      - Filesystem backend, ``cloudpickle``; handles lambdas, closures, etc.
        (same classes as ``"pickle"``)
@@ -282,7 +282,8 @@ Available storage types
        :class:`~fleche.storage.CallBagOfHoldingH5File`)
      - ``root``
      - ``lock_timeout``,
-       ``version_validator``, ``prefix_length``, ``remaining_depth`` *(value only)*
+       ``version_validator``, ``prefix_length``, ``remaining_depth``,
+       ``remaining_size`` *(value only)*
    * - ``"sql"``
      - SQL via SQLAlchemy (:class:`~fleche.storage.sql.Sql`).
        *Call storage only.*
@@ -349,6 +350,10 @@ Key descriptions
 
 ``remaining_depth``
     (int, default ``1``) — destructuring depth; see `Destructuring`_ below.
+
+``remaining_size``
+    (int, bytes, default unset) — destructure by size as well as depth; see
+    `Destructuring`_ below.
 
 Multi-bagging (``bagofholding_hdf``)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -418,6 +423,23 @@ Example:
    values.type = "cloudpickle"
    values.root = "~/.cache/fleche/values"
    values.remaining_depth = 0   # split every element into its own entry
+   calls.type = "cloudpickle"
+   calls.root = "~/.cache/fleche/calls"
+
+The optional ``remaining_size`` key (integer, in bytes, unset by default)
+splits by size as well: a value gets an entry of its own once it holds about
+that many bytes, or once it reaches ``remaining_depth``; see
+:doc:`destructuring` for the size rule.  A file system's block size, often
+32 KiB, is a natural choice, since a smaller entry still occupies a whole
+block:
+
+.. code-block:: toml
+
+   [mycache]
+   values.type = "cloudpickle"
+   values.root = "~/.cache/fleche/values"
+   values.remaining_depth = 8      # deep enough that size splits first
+   values.remaining_size = 32768   # entries of about 32 KiB
    calls.type = "cloudpickle"
    calls.root = "~/.cache/fleche/calls"
 

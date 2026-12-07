@@ -198,7 +198,7 @@ class Tag:
 
 
 def _leaf(intern, value):
-    return value, 0
+    return value, 0, 0
 
 
 def _entry_point(name, load):

@@ -44,24 +44,33 @@ rather than being pickled as a single opaque blob.
 
 **Contract for** ``sunder_fn``
 
-The function must have the signature ``(intern, value) -> (result, depth)``
+The function must have the signature ``(intern, value) -> (result, depth, size)``
 where:
 
 - ``intern`` is :meth:`~fleche.storage.destructuring.DestructuringMixin._intern_rec`
-  — call it on each child value and collect the returned ``(child, depth)``
-  pairs.
+  — call it on each child value and collect the returned ``(child, depth, size)``
+  triples.
 - ``result`` must be either the plain value (when all children are inlined,
   i.e. no child returned a :class:`~fleche.digest.Digest`) or a new
   :class:`~fleche.storage.destructuring.Digested` subclass instance wrapping
   the children.
-- ``depth`` must be ``1 + max(child_depths)`` when children were processed,
-  ``0`` when the value has no children to split, or ``float("inf")`` when the
-  value cannot be handled.
+- ``depth`` and ``size`` describe *result* to its parent, which inlines it
+  only while both stay under the store's limits, ``remaining_depth`` and
+  ``remaining_size`` (see :doc:`../storage/destructuring`):
+
+  - ``depth`` counts levels up from the leaves: ``1 + max(child_depths)``
+    when children were processed, ``0`` when the value has no children to
+    split, or ``float("inf")`` when the value cannot be handled.
+  - ``size`` estimates the bytes *result* holds once inlined: its own plus
+    ``sum(child_sizes)``.  A child stored apart reports 0, since only its
+    digest stays behind.  The estimate is bytes-ish, not exact: read it from
+    what is cheap, such as an array's ``nbytes``, never by serializing the
+    value, and accept that it may be off by a good margin.
 
 The usual way to satisfy that contract is *not* to write ``sunder_fn`` by
 hand.  :meth:`~fleche.storage.destructuring.Digested.sunder` is already a
 concrete template method on the ABC: it enumerates child slots, interns each
-one, computes the depth, and picks the inline-vs-store branch for you.  Pass
+one, computes depth and size, and picks the inline-vs-store branch for you.  Pass
 ``YourDigested.sunder`` as the ``sunder_fn`` and implement the three abstract
 classmethod hooks it dispatches to:
 

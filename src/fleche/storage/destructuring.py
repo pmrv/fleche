@@ -32,8 +32,12 @@ class Digested(base.ChildItems, ABC):
     def mend(self, storage: 'DestructuringMixin'): ...
 
     @classmethod
-    def sunder(cls, intern: Callable[[Any], tuple[Any, int | float]], value: Any):
+    def sunder(cls, intern: Callable[[Any], tuple[Any, int | float, int]], value: Any):
         """Recurse into *value*'s children via *intern*, then decide inline-vs-store.
+
+        Returns ``(result, depth, size)``, as *intern* does for each child: the depth is
+        one more than the deepest child's, the size the sum of the children's (a child
+        stored apart reports 0, since only its digest stays behind).
 
         Shared template for every concrete subclass: enumerate child slots (via
         :meth:`_slots`), intern each one, and either return the rebuilt plain value
@@ -48,17 +52,18 @@ class Digested(base.ChildItems, ABC):
         slots = cls._slots(value)
         if slots is None:
             # opt-out: value resists destructuring, treat as opaque
-            return value, float("inf")
+            return value, float("inf"), 0
         if not slots:
-            return value, 0
+            return value, 0, 0
 
         labels, raw_children = zip(*slots)
-        children, depths = zip(*(intern(v) for v in raw_children))
+        children, depths, sizes = zip(*(intern(v) for v in raw_children))
         depth = 1 + max(depths)
+        size = sum(sizes)
 
         if not any(isinstance(c, (digest.Digest, Digested)) for c in children):
-            return cls._rebuild_plain(value, labels, children), depth
-        return cls._rebuild_digest(value, labels, children), depth
+            return cls._rebuild_plain(value, labels, children), depth, size
+        return cls._rebuild_digest(value, labels, children), depth, size
 
     @classmethod
     @abstractmethod
@@ -279,7 +284,12 @@ def register_destructurer(pred: Callable[[Any], bool], fn: Callable) -> None:
 
     *pred(value)* should return ``True`` for values this destructurer handles.
     *fn* must accept ``(intern, value)`` where *intern* is
-    :meth:`DestructuringMixin._intern_rec`.  Entries are appended after the
+    :meth:`DestructuringMixin._intern_rec`, and return ``(result, depth, size)``
+    like *intern* does: *depth* counts levels up from the leaves, *size* estimates
+    the bytes *result* holds once inlined, its own plus what *intern* reported for
+    its children.  The size is bytes-ish rather than exact: read it from what is
+    cheap (an array's ``nbytes``), never by serializing the value.  It only matters
+    to stores with ``remaining_size`` set.  Entries are appended after the
     built-in ones; first match wins, so registering a handler for an entirely
     new container type is safe without displacing list/dict/dataclass/attrs.
     Call before any :class:`DestructuringMixin` instance is used.
@@ -310,8 +320,8 @@ def _load_entry_points() -> None:
             return
         for ep in importlib.metadata.entry_points(group="fleche", name="destructure"):
             try:
-                for pred, fn in ep.load():
-                    register_destructurer(pred, fn)
+                for entry in ep.load():
+                    register_destructurer(*entry)
             except Exception as e:
                 logger.error("Failed to load entry point %s: %s", ep.value, e, exc_info=True)
         _ENTRY_POINTS_LOADED = True
@@ -362,6 +372,13 @@ def _is_scalar(value: Any) -> bool:
     return result
 
 
+def _scalar_size(value: Any) -> int:
+    """Bytes-ish size of a scalar: the length of ``bytes``/``str``, a word for anything else."""
+    if isinstance(value, (bytes, str)):
+        return len(value)
+    return 8
+
+
 @runtime_checkable
 class HasChildDigests(Protocol):
     """Structural protocol for value storages that expose a reference-graph edge query.
@@ -403,26 +420,46 @@ class DestructuringMixin(base.ValueStorage):
     """
 
     remaining_depth: int = 1
+    # A value also gets an entry of its own once it holds about remaining_size bytes,
+    # its own size plus that of the children inlined into it.  Sizes are bytes-ish
+    # estimates (see register_destructurer).
+    remaining_size: int | None = None
+
+    def __post_init__(self, *args, **kwargs):
+        # *args forwards InitVars (bagofholding's check_consistency) down the MRO.
+        size = self.remaining_size
+        if size is not None and (not isinstance(size, int) or isinstance(size, bool) or size < 0):
+            raise ValueError(f"remaining_size must be None or a non-negative int, not {size!r}")
+        post_init = getattr(super(), "__post_init__", None)
+        if post_init is not None:
+            post_init(*args, **kwargs)
 
     @staticmethod
     def _is_trojan_tuple(value):
         return hasattr(value, "_fields") and hasattr(value, "_field_defaults")
 
-    def _intern_rec(self, value: Any, key: digest.Digest | None = None) -> tuple[Any, int | float]:
+    def _intern_rec(
+        self, value: Any, key: digest.Digest | None = None
+    ) -> tuple[Any, int | float, int]:
         """Post-order traversal: recurse to leaves, decide inline-vs-store on the way back up.
 
-        Returns ``(result, depth)`` where *result* is the plain value when ``depth < remaining_depth``
-        (the element is inlined in its parent's :class:`~fleche.storage.destructuring.Digested` wrapper) or a :class:`~fleche.digest.Digest` when
-        the element was written to storage separately.  Every node in the structure is visited exactly
-        once (O(n)), unlike a separate depth-counting pass.
+        Returns ``(result, depth, size)``.  *result* is a :class:`~fleche.digest.Digest`
+        when the value was written to storage separately, otherwise the plain value,
+        inlined into its parent.  A value is written separately once
+        ``depth >= remaining_depth`` or ``size >= remaining_size``.  *depth* counts levels up from the leaves; *size* is the
+        bytes-ish size the value adds to its parent: its own plus that of the children
+        inlined into it, and 0 when stored apart, since the parent only holds its digest.
+        Every node in the structure is visited exactly once (O(n)).
         """
         if isinstance(value, digest.Digest):
-            return value, -1
+            return value, -1, 0
 
         depth = float("inf")
+        size = 0
 
         if _is_scalar(value):
             depth = 0
+            size = len(value) if isinstance(value, (bytes, str)) else 8
         elif isinstance(value, (dict, list, tuple)) and not value:
             # empty containers treated like scalars; no point destructuring nothing
             depth = 0
@@ -430,27 +467,29 @@ class DestructuringMixin(base.ValueStorage):
             # namedtuples break LSP by not accepting a single iterable, so they
             # are never taken apart; inline them whole like any other scalar
             depth = 0
+            size = sum(_scalar_size(v) for v in value if _is_scalar(v))
         else:
             for pred, sunder_fn in _DESTRUCTURERS:
                 if pred(value):
-                    value, depth = sunder_fn(self._intern_rec, value)
+                    value, depth, size = sunder_fn(self._intern_rec, value)
                     break
 
-        if depth < self.remaining_depth:
-            return value, depth
-        return super().save(value, key), depth
+        limit = self.remaining_size
+        if not (depth >= self.remaining_depth or (limit is not None and size >= limit)):
+            return value, depth, size
+        return super().save(value, key), depth, 0
 
     def save(self, value: Any, key: digest.Digest | None = None) -> digest.Digest:
         _load_entry_points()
-        # The top-level value always gets an entry, so whatever its depth, store
-        # what its destructurer makes of it.  Calling the destructurer directly
+        # The top-level value always gets an entry, so whatever its depth or size,
+        # store what its destructurer makes of it.  Calling the destructurer directly
         # skips _intern_rec's second scan of _DESTRUCTURERS.
         if isinstance(value, (list, tuple, dict)) and not value:
             pass  # nothing to destructure
         elif not (isinstance(value, tuple) and self._is_trojan_tuple(value)):
             for pred, sunder_fn in _DESTRUCTURERS:
                 if pred(value):
-                    value, _ = sunder_fn(self._intern_rec, value)
+                    value = sunder_fn(self._intern_rec, value)[0]
                     break
         return super().save(value, key)
 
