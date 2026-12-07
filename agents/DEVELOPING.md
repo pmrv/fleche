@@ -392,8 +392,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Central SQL call index on HPC (#1047 is the field report and entry point): no compute fallback when the server is down, hosted-server tooling and its config write-back,
   `autostart` on shared cluster nodes.
 - Destructuring store layout (#1063 is the entry point — read its newest comments before touching `destructuring.py`): per-leaf value files dominate NFS write time.
-  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling — done as `remaining_size` (plain bytes, unset by default) on value backends:
-  every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit, or its depth reaches `remaining_depth`;
+  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling — done as `remaining_size` (plain bytes, unset by default) on value backends: every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit, or its depth reaches `remaining_depth`;
   the variant with a per-registration `should_split` judged against a log2-bytes level was closed in its favor.
   Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
   whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.
