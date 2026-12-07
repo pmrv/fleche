@@ -64,8 +64,8 @@ tree — with the ``"FileBlob"`` / ``"DirectoryBlob"`` salts matching
 :class:`~fleche.storage.paths.FileBlob` and
 :class:`~fleche.storage.paths.DirectoryBlob`'s ``__digest__``.
 
-Why ``remaining_depth`` cannot reach a path
--------------------------------------------
+Why ``remaining_depth`` and ``remaining_size`` cannot reach a path
+------------------------------------------------------------------
 
 ``PathValueMixin`` only ever sees a value that
 :class:`~fleche.storage.destructuring.DestructuringMixin` decided to **write
@@ -73,8 +73,11 @@ out** — an inlined value is carried inside its parent's ``Digested`` wrapper a
 pickled with it, never handed down the MRO.  So "a nested path is always stored
 by content" holds only if a path can never be inlined, and that is arranged
 rather than hoped for: a ``Path`` matches no destructurer, so ``_intern_rec``
-leaves its depth at ``float("inf")``, and ``inf < remaining_depth`` is false for
-every setting.
+leaves its depth at ``float("inf")``, and a node is written out once
+``depth >= remaining_depth`` *or* ``size >= remaining_size``.  The depth test is
+true for every setting, and the size test can only add entries, never inline
+one.  That is the general opaque-value rule (:doc:`/storage/destructuring`)
+doing the work here, not a path-specific mechanism.
 
 That is the enforcement mechanism, not a side effect of one.  It also
 propagates, since a parent's depth is ``1 + max(child_depths)``: every container
@@ -96,9 +99,14 @@ collapses the same structure without the path into a *single* entry:
 So one path costs *its own nesting depth* in extra entries, not the size of the
 structure around it, and the scalars beside it inline under the usual rules
 (``[1, 3, 4, path]`` stores as ``DigestedIterable([1, 3, 4, <digest>])``, not as
-four separate slots).  Tuning ``remaining_depth`` for a path-heavy workload
-therefore changes how the *non-path* parts are packed and nothing else — the
-content addressing of the paths is not on the table.
+four separate slots).  Tuning ``remaining_depth`` or ``remaining_size`` for a
+path-heavy workload therefore changes how the *non-path* parts are packed and
+nothing else — the content addressing of the paths is not on the table.
+
+Neither knob reaches *inside* a stored path either: every file body and every
+directory is an entry of its own whatever ``remaining_size`` says.  Folding small
+files into their directory's record is
+`issue #1130 <https://github.com/pmrv/fleche/issues/1130>`_.
 
 Blobs must declare their references
 -----------------------------------
