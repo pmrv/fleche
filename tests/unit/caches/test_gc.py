@@ -207,7 +207,7 @@ def test_gc_walks_a_record_holding_one_stored_and_one_inlined_slot(result):
     key = cache.save(Call(name="f", arguments={"x": 1}, result=result))
 
     result_key = cache.calls.load(key).result
-    slots = cache.values.load_raw(result_key).child_items()
+    slots = cache.values.get(result_key).child_items()
     assert [isinstance(child, Digest) for _, child in slots].count(False) == 1, (
         f"no slot was inlined in {slots} — the mixed shape this test exists for "
         "was not built"
@@ -225,7 +225,9 @@ def test_gc_walks_a_record_holding_one_stored_and_one_inlined_slot(result):
 
 @pytest.fixture
 def path_cache():
-    return Cache(values=ValueMemory({}), calls=CallMemory({}))
+    # remaining_size=1 stores every file body apart from its record, so the
+    # records hold references for gc to follow rather than inlined bytes.
+    return Cache(values=ValueMemory({}, remaining_size=1), calls=CallMemory({}))
 
 
 @pytest.fixture
@@ -291,8 +293,8 @@ def test_child_digests_reports_a_blob_s_content(path_cache, a_file, a_tree):
 def test_reachability_walk_does_not_materialize_paths(path_cache, a_file, monkeypatch):
     """Inspecting the graph must not build temp trees for every stored path.
 
-    ``child_digests`` reads through ``load_raw``, so the path layer's
-    materialization is skipped: gc over a large cache would otherwise copy
+    ``child_digests`` reads entries with the backend's ``get``, so ``mend``,
+    which materializes paths, never runs: gc over a large cache would otherwise copy
     every stored file to disk just to ask what it points at.
     """
     from fleche.storage import paths as paths_mod
@@ -474,7 +476,7 @@ def test_gc_follows_a_custom_destructurer_s_wrapper(pair_destructurer):
     key = cache.save(Call(name="f", arguments={"x": 1}, result=value))
 
     result_key = cache.values.save(value)
-    assert isinstance(cache.values.load_raw(result_key), DigestedPair), (
+    assert isinstance(cache.values.get(result_key), DigestedPair), (
         "the custom destructurer did not run — the test proves nothing"
     )
     # Identity, not cardinality: a wrapper reporting the right *number* of wrong

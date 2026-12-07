@@ -26,7 +26,7 @@ from .base import (
     is_registered_storage,
 )
 from .destructuring import DestructuringMixin, register_destructurer
-from .paths import PathValueMixin, TempPath, FileBlob, DirectoryBlob, find_path
+from .paths import TempPath, FileBlob, DirectoryBlob, find_path
 from .memory import MemoryBackend, ValueMemory, CallMemory
 from .void import VoidBackend, ValueVoid, CallVoid
 from .file import FileStorage
@@ -77,7 +77,6 @@ __all__ = [
     "is_registered_storage",
     "DestructuringMixin",
     "register_destructurer",
-    "PathValueMixin",
     "TempPath",
     "FileBlob",
     "DirectoryBlob",

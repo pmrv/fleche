@@ -9,7 +9,7 @@ import dataclasses as _dataclasses
 import datetime
 from dataclasses import dataclass
 from numbers import Number
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
 from . import base
 from .. import _attrs
@@ -145,7 +145,7 @@ class DigestedMapping(Digested):
     items: Mapping
 
     def __repr__(self):
-        # The inner type (dict / OrderedDict / DirectoryBlob / ...) is part of the
+        # The inner type (dict / OrderedDict / ...) is part of the
         # wrapper's identity but lost by ``dict``'s ``{...}`` repr.  Surface it.
         return f"DigestedMapping[{type(self.items).__name__}]({dict.__repr__(self.items)})"
 
@@ -462,6 +462,12 @@ class DestructuringMixin(base.ValueStorage):
         True
     """
 
+    if TYPE_CHECKING:
+        # Supplied by the StorageBackend this mixin is composed with.  The
+        # reference walks below read entries with it, as stored: ``load`` would
+        # mend them, resolving the very references they are after.
+        def get(self, key: digest.Digest) -> Any: ...
+
     remaining_depth: int = 1
     # A value also gets an entry of its own once it holds about remaining_size bytes,
     # its own size plus that of the children inlined into it.  Sizes are bytes-ish
@@ -556,7 +562,7 @@ class DestructuringMixin(base.ValueStorage):
         Raises:
             KeyError: if *key* is not present in the underlying backend.
         """
-        return self._raw_sub_digests(self.load_raw(key))
+        return self._raw_sub_digests(self.get(self._normalize_key(key)))
 
     def count_reuses(self) -> Counter[digest.Digest]:
         """Return a counter of how many times each stored key is referenced as a sub-component.
@@ -584,7 +590,7 @@ class DestructuringMixin(base.ValueStorage):
         """
         counts: Counter[digest.Digest] = Counter({key: 0 for key in self.list()})
         for key in list(counts):
-            for sub in self._raw_sub_digests(self.load_raw(key)):
+            for sub in self._raw_sub_digests(self.get(self._normalize_key(key))):
                 if sub in counts:
                     counts[sub] += 1
         return counts

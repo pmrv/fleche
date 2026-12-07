@@ -284,15 +284,14 @@ Values and calls are stored separately so call records are queryable without des
   With the value backend's `remaining_size` set, a node is stored as its own entry once its size reaches it or its depth reaches `remaining_depth`, whichever comes first.
   `Digested` inherits `storage.base.ChildItems`: every record that holds other stored entries declares them once through the abstract `child_items()`, and the record-level `child_digests()` derives from it.
   `ValueStorage._raw_sub_digests` is one generic reader over that interface instead of a per-mixin `match`, so a wrapper registered via `register_destructurer` takes part in `gc`/`count_reuses` (#883, #905).
-- `paths.py` — `PathValueMixin` stores a `Path` by content, composed **below** `DestructuringMixin` and above `ValueMixin`.
-  A file is a `FileBlob(name, content digest)`, a directory a `DirectoryBlob({child name: digest})` with its own name left out, the content plain `bytes` entries;
-  `load` materializes them as `TempPath`s, whose temp tree lives while any path derived from it is referenced.
-  The `Path` arm of `digest` mirrors this exactly (`digest(path) == values.save(path)`), so change the two together, salts included.
+- `paths.py` — a `Path` is one more destructurer, registered at import: a file becomes a `FileBlob(name, content)`, a directory a `DirectoryBlob({child name: entry})` with its own name left out.
+  Both are `Digested` records, so they go through the same `sunder`/`mend` as containers, and file bodies inline or get their own `bytes` entry by the store's `remaining_depth`/`remaining_size` like any leaf.
+  There is no plain form to rebuild into: both `_rebuild_*` return the record, and an empty directory (no slots) still becomes one.
+  `mend` materializes them as `TempPath`s, whose temp tree lives while any path derived from it is referenced; a subdirectory stored apart is read with the backend's `get` and written into its parent's tree.
+  The `Path` arm of `digest` builds the records' `underlying()` shape from disk (`digest(path) == values.save(path)`), so change the two together, salts included.
   A missing or unreadable path is `Indigestible`: the call runs uncached.
-  Only destructured containers hand a nested path to this layer;
-  inside an opaque value it is pickled as a name.
-  Both blobs are `ChildItems`.
-  `load` mends, so reference walks (`child_digests`, `count_reuses`, hence `gc`) read through `ValueStorage.load_raw` — reading through `load` there hides the blob's references and `gc` deletes the content.
+  Inside an opaque value a path is pickled as a name.
+  Reference walks (`child_digests`, `count_reuses`, hence `gc`) read entries with the backend's `get`, not `load`: `load` mends, which hides the records' references and would build a temp tree per stored path.
   `find_path` mirrors `digest`'s walk, not destructuring, and backs the `SshCache` guard: a `Path` never crosses the wire (`RemotePathUnsupported`), a path argument degrades to a digest-only reference and a path result to `Rejected`.
 - `thread_safe.py` — `SerializingMixin` and `PerKeyLockMixin` (striped locks keyed by the instance, so instances must be **hashable**) subclass `OperationContext` directly, so they attach at either layer.
   `_PicklableLock`/`_PicklableRLock` pickle without state — in-process only.
@@ -300,7 +299,7 @@ Values and calls are stored separately so call records are queryable without des
 **Composition:** concrete classes are `@dataclass(frozen=True)` composed by MRO, with locking already baked in — do not wrap them again: `Cache(PerKeyLockMixin, BaseCache)`,
 `CacheStack(PerKeyLockMixin, _MultiCache)`,
 `CachePool(ReadOnlyMixin, _MultiCache)`,
-`ValueMemory(PerKeyLockMixin, DestructuringMixin, PathValueMixin, ValueMixin, MemoryBackend)`,
+`ValueMemory(PerKeyLockMixin, DestructuringMixin, ValueMixin, MemoryBackend)`,
 `CallMemory(PerKeyLockMixin, CallMixin, MemoryBackend)` (file and HDF5 pairs follow the same pattern),
 `Sql(PerKeyLockMixin, CallStorage)`;
 `ValueVoid`/`CallVoid` have no lock.
@@ -396,7 +395,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Cold value tier for HPC (#552).
 - Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
 - Path handling (#522): files are stored by content and restored as `TempPath`s (`storage/paths.py`);
-  open are paths over `SshCache` (refused today) and `PathValueMixin` composed without `DestructuringMixin`, whose blobs `gc` cannot follow.
+  open are paths over `SshCache` (refused today; needs mending on the client, #829).
 - Query expressiveness (#87, #82);
   eviction policies (#161, #6);
   digest dispatch registry (#333, #834);

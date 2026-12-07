@@ -12,10 +12,9 @@ from collections import namedtuple
 from fleche.digest import digest, Indigestible
 from fleche.storage import ValueMixin, DestructuringMixin
 from fleche.storage.memory import MemoryBackend
-from fleche.storage.destructuring import DigestedMapping
+from fleche.storage.destructuring import Digested, DigestedMapping
 from fleche.storage.paths import (
     TempPath,
-    PathValueMixin,
     FileBlob,
     DirectoryBlob,
     find_path,
@@ -132,11 +131,10 @@ def test_derived_from_plain_has_no_temp_root():
 # ---- DirectoryBlob / FileBlob basics ----
 
 
-def test_directoryblob_is_opaque_to_destructuring():
-    """DirectoryBlob is neither a dict subclass nor a dataclass — DestructuringMixin leaves it alone."""
-    from dataclasses import is_dataclass
-    assert not isinstance(DirectoryBlob({}), dict)
-    assert not is_dataclass(DirectoryBlob({}))
+def test_path_records_are_destructuring_records():
+    """Paths go through the same sunder/mend machinery as containers."""
+    assert issubclass(FileBlob, Digested)
+    assert issubclass(DirectoryBlob, Digested)
 
 
 def test_directoryblob_repr_distinguishes_from_dict():
@@ -154,44 +152,47 @@ def test_directoryblob_digest_distinct_from_plain_dict():
     assert digest(db) != digest(contents)
 
 
-def test_directoryblob_equality_and_unhashable():
-    """DirectoryBlobs with equal contents are equal; instances are unhashable."""
+def test_directoryblob_equality_and_hash():
+    """Equal contents are equal and hash alike: a path can be a dict key."""
     a = DirectoryBlob({"a": digest(b"x")})
     b = DirectoryBlob({"a": digest(b"x")})
     assert a == b
-    with pytest.raises(TypeError):
-        hash(a)
+    assert hash(a) == hash(b)
 
 
 def test_fileblob_record_digests_on_name_and_content():
-    """FileBlob pairs a basename with a content digest; both are part of its identity."""
+    """FileBlob pairs a basename with its content; both are part of its identity."""
     c = digest(b"hello")
     assert digest(FileBlob("a.txt", c)) != digest(FileBlob("b.txt", c))  # name matters
     assert digest(FileBlob("a.txt", c)) == digest(FileBlob("a.txt", c))  # stable
     assert digest(FileBlob("a.txt", c)) != c                              # not the bare content
 
 
-def test_fileblob_equality_repr_unhashable():
+def test_fileblob_digest_does_not_depend_on_inlining():
+    """Inline bytes and the digest they are stored under give the same record digest."""
+    assert digest(FileBlob("a.txt", b"hello")) == digest(FileBlob("a.txt", digest(b"hello")))
+    assert digest(DirectoryBlob({"a": b"x"})) == digest(DirectoryBlob({"a": digest(b"x")}))
+
+
+def test_fileblob_equality_repr_hash():
     c = digest(b"x")
     assert FileBlob("a", c) == FileBlob("a", c)
     assert FileBlob("a", c) != FileBlob("b", c)
     assert repr(FileBlob("a", c)).startswith("FileBlob(")
-    with pytest.raises(TypeError):
-        hash(FileBlob("a", c))
+    assert hash(FileBlob("a", c)) == hash(FileBlob("a", c))
 
 
-# ---- PathValueMixin + DestructuringMixin composition ----
-# MRO contract: DestructuringMixin sits above PathValueMixin so that
-# Destructure's recursion (via super().save) lands here when it encounters a
-# nested Path.  PathValueMixin owns the directory traversal end-to-end and
-# never re-enters self.save / self.load — every storage call uses super(),
-# so there's no load-context ambiguity when other transform mixins compose
-# below it.
+# ---- Paths in a destructuring store ----
+# A Path is one more destructurer: no extra mixin, just DestructuringMixin over
+# a backend.  Whether a file body is inlined into its record or stored apart is
+# the store's ordinary depth/size policy: ``pds`` keeps the defaults (bodies are
+# depth-0 leaves, so they inline), ``split`` sets ``remaining_size=1`` so every
+# non-empty body gets an entry of its own.
 
 
 @dataclass(frozen=True)
-class PathDM(DestructuringMixin, PathValueMixin, ValueMixin, MemoryBackend):
-    """Test storage: Destructure -> PathValue -> ValueMixin -> MemoryBackend."""
+class PathDM(DestructuringMixin, ValueMixin, MemoryBackend):
+    """Test storage: Destructure -> ValueMixin -> MemoryBackend."""
     __hash__ = object.__hash__
 
 
@@ -200,8 +201,13 @@ def pds():
     return PathDM(storage={})
 
 
-def test_toplevel_directory_path_stored_as_opaque_directoryblob(pds, tmp_path):
-    """Saving a directory Path yields a DirectoryBlob stored verbatim (not destructured)."""
+@pytest.fixture
+def split():
+    return PathDM(storage={}, remaining_size=1)
+
+
+def test_toplevel_directory_path_stored_as_directoryblob(pds, tmp_path):
+    """Saving a directory Path yields a DirectoryBlob keyed by file name."""
     (tmp_path / "a.txt").write_bytes(b"hello")
     (tmp_path / "b.txt").write_bytes(b"world")
 
@@ -209,43 +215,59 @@ def test_toplevel_directory_path_stored_as_opaque_directoryblob(pds, tmp_path):
     raw = pds.storage[key]
     assert type(raw) is DirectoryBlob
     assert set(raw.contents) == {"a.txt", "b.txt"}
+    assert key == digest(tmp_path)
 
 
-def test_toplevel_file_path_stored_as_fileblob_record(pds, tmp_path):
-    """A file Path stores as content bytes (deduped) plus a FileBlob(name, content) record."""
+def test_toplevel_file_path_inlines_its_body_by_default(pds, tmp_path):
+    """At the default policy a file body is a leaf, inlined into its FileBlob."""
     p = tmp_path / "f.txt"
     p.write_bytes(b"contents")
     key = pds.save(p)
     raw = pds.storage[key]
     assert type(raw) is FileBlob
     assert raw.name == "f.txt"
-    # Content lives separately as plain bytes under its own content digest.
+    assert raw.content == b"contents"
+    assert key == digest(p)
+    assert set(pds.list()) == {key}
+
+
+def test_toplevel_file_path_stores_its_body_apart_past_remaining_size(split, tmp_path):
+    """Past ``remaining_size`` the body is stored under its content digest."""
+    p = tmp_path / "f.txt"
+    p.write_bytes(b"contents")
+    key = split.save(p)
+    raw = split.storage[key]
+    assert type(raw) is FileBlob
     assert raw.content == digest(b"contents")
-    assert pds.storage[digest(b"contents")] == b"contents"
+    assert split.storage[digest(b"contents")] == b"contents"
     # The file's key is (name, content) == the path's own digest, not the raw bytes'.
     assert key == digest(p)
     assert key != digest(b"contents")
 
 
-def test_toplevel_file_path_roundtrip_preserves_name(pds, tmp_path):
+@pytest.mark.parametrize("store", ["pds", "split"])
+def test_toplevel_file_path_roundtrip_preserves_name(store, request, tmp_path):
     """Save → load of a file Path returns a path with the original bytes AND name."""
+    s = request.getfixturevalue(store)
     p = tmp_path / "f.txt"
     p.write_bytes(b"contents")
-    loaded = pds.load(pds.save(p))
+    loaded = s.load(s.save(p))
     assert isinstance(loaded, Path)
     assert loaded.read_bytes() == b"contents"
     assert loaded.name == "f.txt"      # name preserved by default — no wrapping
     assert loaded.suffix == ".txt"
 
 
-def test_toplevel_directory_path_roundtrip(pds, tmp_path):
+@pytest.mark.parametrize("store", ["pds", "split"])
+def test_toplevel_directory_path_roundtrip(store, request, tmp_path):
     """Save → load of a directory Path materializes the tree; root name is mangled, children kept."""
+    s = request.getfixturevalue(store)
     (tmp_path / "a.txt").write_bytes(b"hello")
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "b.txt").write_bytes(b"world")
 
-    key = pds.save(tmp_path)
-    loaded = pds.load(key)
+    key = s.save(tmp_path)
+    loaded = s.load(key)
     assert isinstance(loaded, Path)
     assert loaded.is_dir()
     assert loaded.name != tmp_path.name           # directory root name is not preserved
@@ -253,13 +275,20 @@ def test_toplevel_directory_path_roundtrip(pds, tmp_path):
     assert (loaded / "sub" / "b.txt").read_bytes() == b"world"
 
 
-def test_nested_path_inside_dict_is_converted_at_save_and_materialized_at_load(pds, tmp_path):
-    """Path nested in a container: outer dict destructured, inner Path materializes to disk on load.
+def test_subdirectory_is_written_into_its_parent_tree(pds, tmp_path):
+    """A stored subdirectory lands inside the parent's temp tree, not one of its own."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.txt").write_bytes(b"world")
 
-    The motivating composition scenario: DestructuringMixin handles the outer
-    structure, PathValueMixin catches the Path via super().save from
-    Destructure's recursion and stores it as an opaque DirectoryBlob.
-    """
+    key = pds.save(tmp_path)
+    assert isinstance(pds.storage[key].contents["sub"], str), "subdirectory was not stored apart"
+    loaded = pds.load(key)
+    assert (loaded / "sub").is_dir()
+    assert (loaded / "sub").parent == loaded
+
+
+def test_nested_path_inside_dict_is_converted_at_save_and_materialized_at_load(pds, tmp_path):
+    """Path nested in a container: the dict and the Path destructure alike, and mend alike."""
     (tmp_path / "a.txt").write_bytes(b"hello")
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "b.txt").write_bytes(b"world")
@@ -271,12 +300,10 @@ def test_nested_path_inside_dict_is_converted_at_save_and_materialized_at_load(p
     outer = pds.storage[key]
     assert isinstance(outer, DigestedMapping)
 
-    # The inner Path was stored as a verbatim DirectoryBlob (not destructured);
-    # the scalar "tree" key itself stays inline (depth 0 < remaining_depth).
+    # The directory is deep enough to get an entry of its own; the scalar
+    # "tree" key itself stays inline (depth 0 < remaining_depth).
     tree_key = outer.items["tree"]
-    tree_raw = pds.storage[tree_key]
-    assert type(tree_raw) is DirectoryBlob, \
-        f"DirectoryBlob should be stored opaquely, got {type(tree_raw).__name__}"
+    assert type(pds.storage[tree_key]) is DirectoryBlob
 
     # On load, the inner Path materializes back to a real filesystem path.
     loaded = pds.load(key)
@@ -286,39 +313,38 @@ def test_nested_path_inside_dict_is_converted_at_save_and_materialized_at_load(p
     assert (loaded["tree"] / "sub" / "b.txt").read_bytes() == b"world"
 
 
-def test_directory_path_file_children_stored_at_content_digest(pds, tmp_path):
-    """Each file in a saved directory ends up as plain bytes at its content digest."""
+def test_directory_path_file_children_stored_at_content_digest(split, tmp_path):
+    """Past ``remaining_size`` each file in a saved directory is plain bytes at its content digest."""
     a, b = b"alpha", b"beta"
     (tmp_path / "a").write_bytes(a)
     (tmp_path / "b").write_bytes(b)
 
-    pds.save(tmp_path)
-    keys = set(pds.list())
+    key = split.save(tmp_path)
+    keys = set(split.list())
     assert digest(a) in keys
     assert digest(b) in keys
+    assert split.storage[key].contents["a"] == digest(a)
 
 
-def test_directoryblob_contents_reference_children_by_digest(pds, tmp_path):
-    """The DirectoryBlob's ``contents`` maps filename → child content Digest (not inline bytes)."""
-    payload = b"shared-bytes"
-    (tmp_path / "f.txt").write_bytes(payload)
+def test_directoryblob_inlines_small_children_by_default(pds, tmp_path):
+    """At the default policy a file body is inlined into the DirectoryBlob."""
+    (tmp_path / "f.txt").write_bytes(b"payload")
 
     key = pds.save(tmp_path)
     raw = pds.storage[key]
-    assert isinstance(raw, DirectoryBlob)
-    assert raw.contents["f.txt"] == digest(payload)
+    assert raw.contents["f.txt"] == b"payload"
 
 
-def test_two_directories_share_file_storage_via_content_addressing(pds, tmp_path):
+def test_two_directories_share_file_storage_via_content_addressing(split, tmp_path):
     """Two distinct directories holding the same file body share its storage entry."""
     payload = b"shared"
     d1 = tmp_path / "d1"; d1.mkdir(); (d1 / "x").write_bytes(payload)
     d2 = tmp_path / "d2"; d2.mkdir(); (d2 / "y").write_bytes(payload)
 
-    pds.save(d1)
-    keys_after_first = set(pds.list())
-    pds.save(d2)
-    keys_after_second = set(pds.list())
+    split.save(d1)
+    keys_after_first = set(split.list())
+    split.save(d2)
+    keys_after_second = set(split.list())
 
     # The new directory added its own DirectoryBlob entry but reused the file body.
     new_keys = keys_after_second - keys_after_first
@@ -332,11 +358,19 @@ def test_empty_directory_path_roundtrip(pds, tmp_path):
     raw = pds.storage[key]
     assert type(raw) is DirectoryBlob
     assert raw.contents == {}
+    assert key == digest(tmp_path)
 
     loaded = pds.load(key)
     assert isinstance(loaded, Path)
     assert loaded.is_dir()
     assert list(loaded.iterdir()) == []
+
+
+def test_empty_directory_nested_in_a_list_roundtrips(pds, tmp_path):
+    """An empty directory is depth 0 and inlines, but still mends back to a directory."""
+    loaded = pds.load(pds.save([tmp_path, 1]))
+    assert loaded[0].is_dir() and list(loaded[0].iterdir()) == []
+    assert loaded[1] == 1
 
 
 # ---------------------------------------------------------------------------

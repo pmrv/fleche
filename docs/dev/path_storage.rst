@@ -19,150 +19,112 @@ trees.**  Concretely —
 * plain **bytes** are anonymous file content — return them when you don't want a
   name to enter the cache key.
 
-:class:`~fleche.storage.paths.PathValueMixin` owns the traversal.  In the default
-value storages it sits between ``DestructuringMixin`` and ``ValueMixin`` in the
-method-resolution order, so a bare ``Path`` (or one nested inside a list, dict,
-or dataclass) is intercepted on save and materialized again on load.
+A ``Path`` is destructured like any container.  :mod:`fleche.storage.paths`
+registers a destructurer for it, so wherever
+:class:`~fleche.storage.destructuring.DestructuringMixin` meets a path — at the
+top level, or nested inside a list, dict, or dataclass — it reads it into a
+record, and ``load`` mends the record back into a path.  There is no separate
+storage layer: the records are :class:`~fleche.storage.destructuring.Digested`
+like the container wrappers, and go through the same ``sunder``/``mend``
+machinery, the same inline-or-store policy, and the same ``gc`` walk.
 
 How a file is stored
 --------------------
 
-A file is split into two pieces so that content deduplicates while the name is
-still part of the key:
+A file becomes a :class:`~fleche.storage.paths.FileBlob` record: its basename
+paired with its content.  The content is the record's one child, so the store
+decides about it exactly as it would about a ``bytes`` value in a list:
 
-* the bytes are saved as **plain** ``bytes`` under their content digest — shared
-  by every file (and every ``bytes`` value) with the same content;
-* a small :class:`~fleche.storage.paths.FileBlob` record pairs the basename with
-  a *reference* to that content blob, and is keyed
-  ``digest(("FileBlob", name, content_digest))``.
+* by default (``remaining_size`` unset) the body is a depth-0 leaf and is
+  **inlined** into the record;
+* once it reaches ``remaining_size`` it is stored **apart**, as plain ``bytes``
+  under its content digest, and the record holds that digest instead — shared
+  by every file (and every ``bytes`` value) with the same content.
 
 On load the content is materialized at ``<tempdir>/<name>`` and returned as an
 ordinary path, so ``.name`` / ``.suffix`` / ``.stem`` are faithful and a consumer
-needs no special-casing.  Because the bytes live in a shared, content-keyed blob
-and only the tiny ``FileBlob`` differs per name, **renaming a file never
-duplicates its body** — a rename adds one record and reuses the blob.
+needs no special-casing.  When the body is stored apart, only the small record
+differs per name, so **renaming a file does not duplicate its body** — a rename
+adds one record and reuses the bytes.
 
 How a directory is stored
 -------------------------
 
-A directory is a :class:`~fleche.storage.paths.DirectoryBlob`: a
-``{name: content_ref}`` mapping keyed by ``digest(("DirectoryBlob", contents))``.
-A file child is referenced by its content bytes; a subdirectory child by its own
-``DirectoryBlob``.  The directory's **own** name never enters this — two trees
-with identical contents under different root names hash identically.  On load the
-tree is rebuilt under ``<tempdir>/<digest>`` (hashed root, faithful children).
+A directory becomes a :class:`~fleche.storage.paths.DirectoryBlob`: a
+``{name: entry}`` mapping, where a file entry is the file's content and a
+subdirectory entry is its own ``DirectoryBlob``.  Each entry is inlined or
+stored apart by the same policy, so with the defaults every directory level is
+an entry of its own (a subdirectory has depth 1 or more) carrying its files'
+bodies inline, and ``remaining_size`` moves bodies big enough out into entries
+of their own.  The directory's **own** name never enters this — two trees with
+identical contents under different root names hash identically.  On load the
+tree is rebuilt under ``<tempdir>/<digest>`` (hashed root, faithful children); a
+subdirectory stored apart is read with the backend's ``get`` and written into
+its parent's tree rather than mended into a temp tree of its own.
 
 The ``digest(path) == values.save(path)`` invariant
 ---------------------------------------------------
 
 This is the load-bearing property.  ``fleche`` *looks up* a cached call by
 ``digest(arguments)`` but *stores* it under ``values.save(arguments)``; the two
-must agree, or a call that takes or returns a path would never hit.  The ``Path``
-arm of :func:`~fleche.digest.digest` therefore mirrors storage exactly — a file
-as ``digest(("FileBlob", name, digest(bytes)))``, a directory as the content-only
-tree — with the ``"FileBlob"`` / ``"DirectoryBlob"`` salts matching
-:class:`~fleche.storage.paths.FileBlob` and
-:class:`~fleche.storage.paths.DirectoryBlob`'s ``__digest__``.
+must agree, or a call that takes or returns a path would never hit.  A record
+digests as its ``underlying()`` — ``("FileBlob", name, content)`` and
+``("DirectoryBlob", {name: entry})`` — and a :class:`~fleche.digest.Digest` in a
+slot digests the same as the value it names, so a record's digest does not
+depend on what the store inlined.  The ``Path`` arm of
+:func:`~fleche.digest.digest` builds that same shape straight from the
+filesystem, ``"FileBlob"`` / ``"DirectoryBlob"`` salts included.
 
-Why ``remaining_depth`` and ``remaining_size`` cannot reach a path
-------------------------------------------------------------------
+Paths under ``remaining_depth`` and ``remaining_size``
+------------------------------------------------------
 
-``PathValueMixin`` only ever sees a value that
-:class:`~fleche.storage.destructuring.DestructuringMixin` decided to **write
-out** — an inlined value is carried inside its parent's ``Digested`` wrapper and
-pickled with it, never handed down the MRO.  So "a nested path is always stored
-by content" holds only if a path can never be inlined, and that is arranged
-rather than hoped for: a ``Path`` matches no destructurer, so ``_intern_rec``
-leaves its depth at ``float("inf")``, and a node is written out once
-``depth >= remaining_depth`` *or* ``size >= remaining_size``.  The depth test is
-true for every setting, and the size test can only add entries, never inline
-one.  That is the general opaque-value rule (:doc:`/storage/destructuring`)
-doing the work here, not a path-specific mechanism.
+Because a path is a destructurer, both knobs apply to it exactly as to any
+container, and none of them can take content treatment away: a nested path is
+read into its record whether the record is then inlined into its parent or
+written out.  A file record has depth 1 (its body is a leaf); a directory
+record has depth one more than its deepest entry.  So at the default
+``remaining_depth=1`` every path gets an entry of its own, and a higher setting
+folds small path records into their parents like any other shallow container.
+``remaining_size`` decides which file bodies are worth an entry of their own —
+which is also what decides whether identical bodies deduplicate.
 
-That is the enforcement mechanism, not a side effect of one.  It also
-propagates, since a parent's depth is ``1 + max(child_depths)``: every container
-between the root and a path inherits ``inf`` and is written out as its own
-entry too.  Sibling subtrees are untouched and inline exactly as they would
-without the path.
+Records must declare their references
+-------------------------------------
 
-``[[[1, 2], [3, path]], [4, 5]]`` at ``remaining_depth=10`` — a setting that
-collapses the same structure without the path into a *single* entry:
-
-.. code-block:: text
-
-   bytes             b'xyz'
-   FileBlob          FileBlob('data.txt', <bytes digest>)
-   DigestedIterable  [3, <FileBlob digest>]          <- innermost, own entry
-   DigestedIterable  [[1, 2], <digest>]              <- own entry; [1, 2] inlined
-   DigestedIterable  [<digest>, [4, 5]]              <- root;      [4, 5] inlined
-
-So one path costs *its own nesting depth* in extra entries, not the size of the
-structure around it, and the scalars beside it inline under the usual rules
-(``[1, 3, 4, path]`` stores as ``DigestedIterable([1, 3, 4, <digest>])``, not as
-four separate slots).  Tuning ``remaining_depth`` or ``remaining_size`` for a
-path-heavy workload therefore changes how the *non-path* parts are packed and
-nothing else — the content addressing of the paths is not on the table.
-
-Neither knob reaches *inside* a stored path either: every file body and every
-directory is an entry of its own whatever ``remaining_size`` says.  Folding small
-files into their directory's record is
-`issue #1130 <https://github.com/pmrv/fleche/issues/1130>`_.
-
-Blobs must declare their references
------------------------------------
-
-Storing a path by content splits it in two: the ``bytes`` live under their own
-content digest, and the :class:`~fleche.storage.paths.FileBlob` /
-:class:`~fleche.storage.paths.DirectoryBlob` record holds a *reference* to
-them.  That makes the blob a node in the value store's reference graph, and
-anything walking that graph — :meth:`~fleche.caches.Cache.gc`,
+A record whose body was stored apart holds a *reference* to it.  That makes it
+a node in the value store's reference graph, and anything walking that graph —
+:meth:`~fleche.caches.Cache.gc`,
 :meth:`~fleche.storage.destructuring.DestructuringMixin.count_reuses` — has to
-be told so.  A blob that reports no children looks like a leaf, its content
+be told so.  A record that reports no children looks like a leaf, its content
 looks unreferenced, and ``gc`` reclaims the bytes out from under it; the entry
 survives as a record pointing at nothing, and the next load raises
 ``KeyError``, which the wrapper reports as an ordinary cache miss.  Silent data
 loss, triggered by routine maintenance.
 
 :class:`~fleche.storage.paths.FileBlob` and
-:class:`~fleche.storage.paths.DirectoryBlob` therefore declare them, by
-implementing :class:`~fleche.storage.base.ChildItems` — the interface every
-record that holds other stored entries implements, whichever layer wrote it.
-One declaration per record type, read by every walker: the loader materializes
-a tree by walking :meth:`~fleche.storage.base.ChildItems.child_items`, and the
-sweep finds the record's outgoing edges by walking the same list.
+:class:`~fleche.storage.paths.DirectoryBlob` declare them like every other
+``Digested`` record, through :class:`~fleche.storage.base.ChildItems`.  One
+declaration per record type, read by every walker: ``mend`` materializes a
+tree by walking the entries, and the sweep finds the record's outgoing edges by
+walking :meth:`~fleche.storage.base.ChildItems.child_items`.
 
-Declaring them *per reader* instead is what caused the bug in the first place.
-The blobs told the loader what they held and told the sweep nothing, and
-nothing about the code made the omission visible — the missing half is silence,
-not an error.  A record type that implements the interface cannot describe
-itself to one reader and not the other, because there is only the one
-description.
-
-The walk reads through :meth:`~fleche.storage.base.ValueStorage.load_raw`
-rather than ``load``, for two reasons.  Correctness: ``load`` mends, and
-mending resolves child references away — a materialized ``Path`` no longer
-knows which blob it came from.  Cost: mending a stored path means copying its
-whole tree into a temp directory, so a graph walk through ``load`` would
-rebuild every stored file on disk purely to ask what it points at.
-
-Deduplication
--------------
-
-Everything bottoms out in content-keyed ``bytes`` blobs, so an identical body is
-stored once — across names, across directories, and across plain ``bytes``
-values.  Only the small ``FileBlob`` / ``DirectoryBlob`` records (references, not
-bytes) differ.
+The walk reads entries with the backend's ``get`` rather than ``load``, for two
+reasons.  Correctness: ``load`` mends, and mending resolves child references
+away — a materialized ``Path`` no longer knows which entries it came from.
+Cost: mending a stored path means copying its whole tree into a temp
+directory, so a graph walk through ``load`` would rebuild every stored file on
+disk purely to ask what it points at.
 
 Salting (the tuple idiom)
 -------------------------
 
 ``FileBlob`` and ``DirectoryBlob`` salt their digests with the class name via the
 tuple idiom from :doc:`custom_digests`.  This keeps a ``DirectoryBlob`` from
-colliding with a plain ``dict`` carrying the same ``{name: digest}`` mapping, and
+colliding with a plain ``dict`` carrying the same ``{name: entry}`` mapping, and
 a ``FileBlob`` record from colliding with an unrelated value of the same shape.
 Note that file *content* needs no such marker: it is plain ``bytes``, and the
 "this is a file" information lives in the ``FileBlob`` record (top level) or the
-parent ``DirectoryBlob`` entry (inside a tree), never in the content blob itself.
+parent ``DirectoryBlob`` entry (inside a tree), never in the content itself.
 
 Choosing content-only
 ---------------------
@@ -183,7 +145,7 @@ a filesystem.  Values cross the wire by cloudpickle, and a pickled ``Path`` is
 only its string — so a path handed to the remote is a *name it resolves
 itself*.  Three things follow, and each of them is silent:
 
-* ``save_value`` on the remote runs :class:`PathValueMixin` against the
+* ``save_value`` on the remote destructures the path against the
   **server's** disk.  If a file happens to sit at that name it is stored, under
   the digest of *those* bytes; ``digest(path) == values.save(path)`` — the
   invariant the seal in :meth:`~fleche.caches.BaseCache.prepare` rests on —
@@ -223,15 +185,18 @@ sake of one path, which is neither what the guard promises nor necessary.  See :
 version.
 
 Making paths genuinely work over SSH is a separate feature, tracked in
-`issue #829 <https://github.com/pmrv/fleche/issues/829>`_.  The shape is
-already visible above: :meth:`PathValueMixin.save` reduces a path to ``bytes``
-plus a :class:`FileBlob` / :class:`DirectoryBlob`, all of which ship fine, and
-those blobs' ``__digest__`` is *defined* to match the ``Path`` arm — so running
-the reduction **client-side** keeps the seal intact by construction.  The one
-new piece is on the load side: an unmended ``load_value`` that hands back the
-blob instead of materializing it on the server, so the client materializes into
-its own temp directory and owns the :class:`TempPath` lifetime.  That is a
-change to the RPC surface, not to this module.
+`issue #829 <https://github.com/pmrv/fleche/issues/829>`_.  It does not go away
+because paths are ordinary destructured records: on an
+:class:`~fleche.remote.SshCache` the destructuring layer runs on the *server*,
+so the path still crosses the wire as a name and ``mend`` still materializes on
+the server's disk.  The shape of the fix is visible above, though.  Reading a
+path into its record **client-side** (its ``sunder`` with everything kept
+inline) yields a ``FileBlob`` / ``DirectoryBlob`` that ships fine and whose
+digest is the ``Path`` arm's by construction, so the seal holds.  The load side
+needs the server to hand back records unmended, so the client mends into its
+own temp directory and owns the :class:`TempPath` lifetime.  That makes #829
+the general question of where ``mend`` runs, a change to the RPC surface rather
+than to this module.
 
 See also
 --------
