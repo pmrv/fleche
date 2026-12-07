@@ -356,6 +356,8 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
   `docs/notebooks/` is symlinks, so a new notebook needs one.
 - `.github/workflows/` — `test-minimum-deps.yml` uses `uv pip install --resolution lowest-direct` (not `uv sync`, whose lock floats deps up) in a venv pinned to the `requires-python` floor — keep the pin in sync.
   `perf-triage.yml` adds the `benchmark` label that triggers `benchmarks.yml`;
+  when no baseline artifact exists,
+  `benchmarks.yml` recomputes one at the merge base in a venv of its own (the base's core and sister packages together), so the job's environment keeps the PR's install for the PR run;
   `rendernb.yml` re-executes notebooks on the `rendernb` label.
   `ci-failure-summary.yml` triages every failed or timed-out run of the workflows in its `workflows:` list, bot-triggered runs included;
   the workflow downloads the failed-job logs, a Claude confined to Read/Grep/Glob inside that directory (no shell, no network, no GitHub token) writes the summary, and the workflow posts it — a PR comment, or an issue when no PR is found;
@@ -390,8 +392,9 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Central SQL call index on HPC (#1047 is the field report and entry point): no compute fallback when the server is down, hosted-server tooling and its config write-back,
   `autostart` on shared cluster nodes.
 - Destructuring store layout (#1063 is the entry point — read its newest comments before touching `destructuring.py`): per-leaf value files dominate NFS write time.
-  Agreed direction, in order: move destructurer registration to a `destructure` entry point so sister packages can ship destructurers (done), then a size-based split — a bytes-ish size returned by each destructurer next to the depth, summed over inlined children against `remaining_size` on the value backend, never measured by speculative pickling (done;
-  off by default).
+  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling — done as `remaining_size` (plain bytes, unset by default) on value backends:
+  every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit, or its depth reaches `remaining_depth`;
+  the variant with a per-registration `should_split` judged against a log2-bytes level was closed in its favor.
   Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
   whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.
   Records whose class has pickle hooks are stored whole (no field-level dedup);
@@ -406,7 +409,6 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);
-#916 `.query()` with `hash_version=False`/`hash_module=False` (fix open in PR #1118);
 #918 destructuring ignores digest hooks;
 #1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
 also #790).
