@@ -212,6 +212,19 @@ def test_pandas_containers_count_memory_usage():
     assert loaded[0].equals(big) and loaded[1].equals(small)
 
 
+def test_a_bare_pandas_index_counts_memory_usage():
+    pd = pytest.importorskip("pandas")
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("fleche_pandas")
+    big = pd.Index(np.arange(1000, dtype=np.int64))  # 8000 bytes
+    small = pd.Index(np.arange(3, dtype=np.int64))  # 24 bytes
+    vm = ValueMemory({}, remaining_depth=DEEP, remaining_size=4096)
+    key = vm.save([big, small])
+    assert vm.child_digests(key) == {digest(big)}
+    loaded = vm.load(key)
+    assert loaded[0].equals(big) and loaded[1].equals(small)
+
+
 def test_atoms_count_their_array_bytes():
     pytest.importorskip("fleche_ase")
     from ase import Atoms
@@ -221,6 +234,7 @@ def test_atoms_count_their_array_bytes():
     vm = ValueMemory({}, remaining_depth=DEEP, remaining_size=4096)
     key = vm.save([big, small])
     assert vm.child_digests(key) == {digest(big)}
+    assert vm.load(key) == [big, small]
 
 
 # ---- configuration ----
