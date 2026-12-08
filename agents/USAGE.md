@@ -110,6 +110,9 @@ Full worked examples for every shape (stack, pool, read-only, size-limited, SSH-
 
 `values` and `calls` are stored separately on purpose: call records (arguments, metadata) are queryable without deserializing the (potentially heavy) result values.
 
+Every value backend also takes `remaining_depth` (int, default `1`) and `remaining_size` (int, bytes, unset by default): containers and dataclasses are stored as separately stored, deduplicated parts, and a part gets an entry of its own once its height above the leaves reaches `remaining_depth` or its own-plus-inlined size reaches `remaining_size`, whichever comes first;
+see `docs/storage/destructuring.rst` before tuning either.
+
 For many processes or nodes writing one cache, point `calls.url` at a PostgreSQL or MariaDB server instead of SQLite — fleche does not run the server, you do.
 Name the driver in the URL (`postgresql+psycopg2://`, `mysql+pymysql://`;
 a bare `postgresql://` means psycopg 3 since SQLAlchemy 2.1) and keep the password out of `fleche.toml` with the client's own credential file: `postgresql+psycopg2:///?service=NAME` with `~/.pg_service.conf` + `~/.pgpass`, or `mysql+pymysql:///DB?read_default_file=~/.my.cnf`.
