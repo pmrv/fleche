@@ -145,7 +145,8 @@ Values and calls are stored separately so call records are queryable without des
   They are sorted subclass-first (stable, by MRO length), so which plugin wins for a subclass does not depend on distribution discovery order.
   Both hook collections are tuples, replaced whole by `_set_hooks()` (which `add_hook` and `load_entry_points` call, and tests use to reset them), so `get_hooks()` returns a stable tuple and reading the hooks never copies;
   `_set_hooks()` also clears `_TYPES_WITHOUT_DIGEST`, which caches the types with neither `__digest__` nor an entry-point hook;
-  `_digest_bytes` currently carries two copies of its `__digest__`/entry-point block, and only the second sits behind that guard, so the entry-point `isinstance` loop still runs for every value — edit both copies together (cleanup candidate).
+  `_digest_bytes` currently carries two copies of its `__digest__`/entry-point block;
+  both `__digest__` checks sit behind that guard, but the first entry-point `isinstance` loop does not and still runs for every value — edit both copies together (cleanup candidate).
   `_SISTER_PACKAGES` refuses, as `Indigestible`, the numpy, pandas and ASE types no hook took (the warnings in `wrapper.py` and `call.py` name the package to install, via `_install_hint`), matched by top-level module and class name along the MRO so fleche never imports those packages;
   the built-in arms would accept them (an ndarray is `Iterable`, `np.timedelta64` an `Integral`), and the `Indigestible` is what makes `digest()` load the entry points.
   A `datetime.timedelta` digests its exact length in microseconds, not the old `total_seconds()` float, which merged unequal values past about 285 years.
@@ -383,7 +384,10 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Cold value tier for HPC (#552).
 - Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
 - Path handling (#516, #517, #522, #33): files stored by content, restored as `TempPath`s;
-  in progress on the `temppath` branch.
+  the open PR #797 implements it, and #1132 lists what must land before it ships in a release:
+  #1129 — a `Path` inside a record with pickle hooks (every `attrs.define` class) is stored by name, so a hit can return a deleted file (correctness, routed through #1106);
+  #1130 — `remaining_size` does not reach the path layer, so small files are one entry each;
+  #1131 — an `SshCache` miss costs three round trips (performance only; collapsing the commit into one RPC does not need #797 and can land first).
 - Query expressiveness (#87, #82);
   eviction policies (#161, #6);
   digest dispatch registry (#333, #834);
@@ -392,8 +396,8 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 - Central SQL call index on HPC (#1047 is the field report and entry point): no compute fallback when the server is down, hosted-server tooling and its config write-back,
   `autostart` on shared cluster nodes.
 - Destructuring store layout (#1063 is the entry point — read its newest comments before touching `destructuring.py`): per-leaf value files dominate NFS write time.
-  Agreed direction: a size-based split, sized from what is cheap, never by speculative pickling — done as `remaining_size` (plain bytes, unset by default) on value backends: every destructurer returns a bytes-ish size estimate next to the depth, and a node gets an entry of its own once its own size plus its inlined children's reaches the limit, or its depth reaches `remaining_depth`;
-  the variant with a per-registration `should_split` judged against a log2-bytes level was closed in its favor.
+  The size-based split shipped as `remaining_size` on value backends (mechanism in the `destructuring.py` bullet above);
+  sizes come from what is cheap, never from speculative pickling.
   Depth 0 is declared per type by the sister packages (numpy arrays, pandas containers, light `Atoms`);
   whether unknown opaque types should default to depth 0 too is undecided — keep them at ∞ until it is.
   Records whose class has pickle hooks are stored whole (no field-level dedup);
@@ -409,6 +413,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);
 #918 destructuring ignores digest hooks;
+#1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too;
 #1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
 also #790).
 
