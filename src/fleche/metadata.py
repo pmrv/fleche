@@ -146,6 +146,14 @@ class Runtime(MetaData):
         'systime': float,
     }
 
+    @property
+    def keys(self) -> dict[str, type]:
+        """The schema ``pre``/``post`` emit on this platform: ``cputime`` and
+        ``systime`` are dropped where the ``resource`` module is unavailable."""
+        if resource is None:
+            return {k: v for k, v in self._keys.items() if k not in ('cputime', 'systime')}
+        return self._keys
+
     def pre(self, call: Call) -> dict[str, Any]:
         """
         Records the start time, and the CPU-time baseline where available,
