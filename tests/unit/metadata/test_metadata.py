@@ -437,7 +437,19 @@ def test_builtin_metadata_pre_post_keys_match_schema(cls):
     call = Call(name="test", arguments={})
     pre = instance.pre(call)
     post = instance.post(pre, call)
-    assert set(pre) | set(post) == set(cls._keys)
+    assert set(pre) | set(post) == set(instance.keys)
+
+
+def test_runtime_keys_match_emitted_without_resource_module(monkeypatch):
+    """Without ``resource``, ``Runtime.keys`` drops ``cputime``/``systime``,
+    matching what ``pre``/``post`` emit (#902)."""
+    monkeypatch.setattr("fleche.metadata.resource", None)
+    instance = Runtime()
+    call = Call(name="test", arguments={})
+    pre = instance.pre(call)
+    post = instance.post(pre, call)
+    assert instance.keys == {'timestart': float, 'timestop': float, 'walltime': float}
+    assert set(pre) | set(post) == set(instance.keys)
 
 
 def test_tags_keys_derives_from_tag_dict():
