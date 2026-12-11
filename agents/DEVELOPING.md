@@ -196,8 +196,9 @@ Values and calls are stored separately so call records are queryable without des
   `sorted()` requires a key — `LazyCall` has no ordering, so a keyless sort could only raise.
 - `metadata.py` — `@configurable` registers a `MetaData` class in `CONFIGURABLE` under its PascalCase name (what TOML uses) and sets `name` to the lowercase name;
   `Tags` needs constructor args, so it is not configurable.
-  Static schemas live in `_keys: ClassVar`, which a test checks against `pre`/`post` output.
-  `Runtime.cputime`/`systime` include child processes and are omitted (not `None`) where `resource` is missing.
+  Static schemas live in `_keys: ClassVar` behind the `keys` property, which a test checks against `pre`/`post` output;
+  a schema that depends on instance state or platform overrides `keys` (`Tags`, `Runtime`).
+  `Runtime.cputime`/`systime` include child processes and are omitted — from the emitted values and from `Runtime.keys` — where `resource` is missing (never emitted as `None`).
 - `config.py` — loading and round-tripping, see [Config](#config).
   Named caches are interned in `_live_caches` (the default also under `None`), so a name always returns one instance and SSH/file backends aren't reopened.
   `redact_config` returns a copy of a `cache_to_config` result without credentials (`SENSITIVE_CONFIG_KEYS`, URL passwords via `redact_url_password`);
@@ -388,6 +389,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
   #1129 — a `Path` inside a record with pickle hooks (every `attrs.define` class) is stored by name, so a hit can return a deleted file (correctness, routed through #1106);
   #1130 — `remaining_size` does not reach the path layer, so small files are one entry each;
   #1131 — an `SshCache` miss costs three round trips (performance only; collapsing the commit into one RPC does not need #797 and can land first).
+  The open PR #1134, stacked on #797, replaces its path storage layer with a `Path` destructurer (`FileBlob`/`DirectoryBlob` records) — rebase path-handling work on that stack.
 - Query expressiveness (#87, #82);
   eviction policies (#161, #6);
   digest dispatch registry (#333, #834);
@@ -425,7 +427,6 @@ also #790).
 `remote.py` #737, #832, #944;
 `digest.py` #834, #923;
 `storage/` #739, #760, #790, #833, #974, #975;
-`metadata.py` #902;
 `query.py` #962;
 tests/tooling #791, #867, #869, #886, #982, #983;
 CI/packaging #900, #945, #946, #947, #976, #985.
