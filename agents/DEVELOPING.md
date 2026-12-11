@@ -344,7 +344,8 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
   `FLECHE_TEST_POSTGRES_URL` / `FLECHE_TEST_MYSQL_URL` add real-server `Sql` cases.
   `clean_cache` is not activated — use `with cache(clean_cache):`.
   Concurrency tests share `run_workers()`.
-  `tests/strategies.py` holds the shared hypothesis strategies.
+  `tests/strategies.py` holds the shared hypothesis strategies;
+  the digest benchmarks import them through `benchmarks/utils.py`, so a strategy added there also widens the benchmarks.
 - Deleting tests: redundancy is collective, so "covers nothing uniquely" is no criterion;
   remove only tests strictly weaker than a same-file sibling, keeping per-file coverage identical.
 
