@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.27.0](https://github.com/pmrv/fleche/compare/0.26.1...0.27.0) (2026-12-11)
+
+
+### Features
+
+* **storage:** fold values by summed size with a remaining_size on value backends ([#1098](https://github.com/pmrv/fleche/issues/1098)) ([e503f73](https://github.com/pmrv/fleche/commit/e503f737cfb7e6f0789229ec183976bb7222ec76))
+
+
+### Bug Fixes
+
+* **metadata:** Runtime.keys omits cputime/systime without resource ([#1137](https://github.com/pmrv/fleche/issues/1137)) ([859799f](https://github.com/pmrv/fleche/commit/859799f66ab0eed07fdafc0fbca3d2db829c734e))
+
 ## [0.26.1](https://github.com/pmrv/fleche/compare/0.26.0...0.26.1) (2026-12-07)
 
 
