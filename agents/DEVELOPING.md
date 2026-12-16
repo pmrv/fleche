@@ -430,7 +430,7 @@ also #790).
 `digest.py` #834, #923;
 `storage/` #739, #760, #790, #833, #974, #975;
 `query.py` #962;
-tests/tooling #791, #867, #869, #886, #982, #983;
+tests/tooling #791, #869, #886, #982, #983;
 CI/packaging #900, #945, #946, #947, #976, #985.
 
 **Standing decisions**
