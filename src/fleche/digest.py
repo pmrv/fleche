@@ -21,6 +21,22 @@ class Indigestible(Exception):
 
 
 class Digest(str):
+    """A SHA256 hex digest: a cache key or a value digest.
+
+    Passed as an argument to a ``@fleche`` function it is expanded to the stored
+    value (see :func:`fleche.D`).
+
+    .. warning::
+
+        Never return a ``Digest`` from a cached function or put one inside its
+        result.  Value storage uses ``Digest`` instances as references to
+        separately stored parts, so on load a ``Digest`` in a result is followed
+        as such a reference: a nested call key makes ``.load()`` raise
+        ``KeyError``, and a value digest is silently replaced by the value it
+        names.  Convert it with ``str(...)`` first.  See
+        :ref:`digests-in-results`.
+    """
+
     def expand(self, cache=None) -> "Digest":
         """Expand a short digest prefix to its full-length digest using the cache.
 

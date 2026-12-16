@@ -44,6 +44,13 @@ Behavior
 - **Missing Digests**: If a ``Digest`` is passed but its value cannot be found in the current cache, a ``KeyError`` will be raised.
 - **Short Digests**: If the underlying storage supports short-hand digest expansion, ``D()`` accepts a short digest hex string (see ``D``'s docstring below for the exact rule) and expands it to the full value.
 
+.. warning::
+
+   ``Digest`` objects belong in a cached function's *arguments*, never in its
+   *result*.  Returning a ``Digest``, or a container holding one, makes the
+   stored call unloadable (``KeyError``) or silently swaps the digest for the
+   value it names.  See :ref:`digests-in-results`.
+
 .. _digests-as-args-lookup:
 
 Looking Up a Value Directly

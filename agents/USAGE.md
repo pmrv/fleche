@@ -157,7 +157,13 @@ Full details: `docs/digests/entry_points.rst` (the entry-point mechanism, fleche
 Use `D(value)` (from `fleche`) to pass an existing digest/key as a lookup shortcut instead of the real value — the cache expands it back to the value before hashing.
 `D(value)` also accepts a stored value (returns its digest) or a hex-digest string, so `cache().load_value(D(x))` retrieves a value directly from either shape — see `docs/digests/digests_as_args.rst` ("Looking Up a Value Directly").
 Note this is a **value** digest (`fleche.digest.digest()`), not a call's lookup key (`func.digest(...)`): `cache().load_value(D(func.digest(x)))` raises `KeyError` — a call's lookup key and its result's value digest are different digests over different things.
-Do not put a `Digest` *inside* a cached function's result (e.g. provenance dicts of `func.digest(...)` keys): the save succeeds but every later `.load()` raises `KeyError` (#1108) — store it as `str(...)` instead.
+**Never return a `fleche.digest.Digest` from a cached function, or put one anywhere inside its result** (a dict value, list item, dataclass field, ...).
+That covers call keys from `f.digest(...)` and digests from `D(...)` or `fleche.digest.digest(...)` alike.
+Value storage uses `Digest` instances as its own back-references to separately stored parts, so on load a `Digest` in a result is resolved as a value key, not returned as data (#1108).
+The save succeeds and `.contains()` reports the call, but a nested call key makes every later `.load()` raise `KeyError`, and a value digest (nested or returned directly) is silently swapped for the stored value it names.
+This is a usage error, not a backend bug: every value backend (`memory`, pickle-family, `bagofholding_hdf`, the `sql` template) behaves the same way, and fleche does not currently reject it on save.
+For provenance, don't embed keys in results at all — recompute them with `f.digest(...)` / `f.query(...)` (see [Provenance](#provenance)).
+If you must keep a key as data, convert it to a plain string with `str(...)` first.
 
 ## Querying stored calls
 

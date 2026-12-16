@@ -159,6 +159,50 @@ containers only their children.  With the sister packages installed, numpy
 arrays count ``nbytes``, pandas containers ``memory_usage`` and ASE ``Atoms``
 the bytes of their per-atom arrays.
 
+.. _digests-in-results:
+
+Never store a ``Digest`` inside a value
+---------------------------------------
+
+.. danger::
+
+   Never return a :class:`~fleche.digest.Digest` from a cached function, and
+   never put one anywhere inside its result — not as a dict value, a list or
+   tuple item, or a dataclass/attrs field.  This covers call keys from
+   ``func.digest(...)``, digests from :func:`fleche.D`, and value digests from
+   :func:`fleche.digest.digest`.
+
+The references the parent entry keeps in place of its stored parts *are*
+:class:`~fleche.digest.Digest` instances.  A ``Digest`` that is part of your
+data looks exactly like one of them, so on load it is followed as a reference
+to a value entry instead of being returned as itself:
+
+- If it is a **call key** (``func.digest(...)``) nested in the result, no
+  value entry has that key: the save succeeds and ``func.contains(...)`` is
+  ``True``, but every ``func.load(...)`` raises :class:`KeyError`.
+- If it is a **value digest**, nested or returned directly, the load silently
+  returns the stored value it names in place of the digest.
+
+A call key returned directly happens to round-trip today; do not rely on it.
+
+Every value backend behaves this way, and fleche does not currently reject
+such results on save, so nothing warns you until the first load.
+
+.. code-block:: python
+
+   @fleche
+   def view(x):
+       return {"fit": fit.digest(x)}        # WRONG: .load() raises KeyError
+
+   @fleche
+   def view(x):
+       return {"fit": str(fit.digest(x))}   # a plain str round-trips
+
+Prefer not to embed keys in results at all: a call's key and its stored
+argument digests already *are* its provenance, so recompute them where you
+need them with ``func.digest(...)`` or ``func.query(...)``.  If you must keep a
+key as data, convert it to a plain :class:`str` first.
+
 Special cases
 -------------
 

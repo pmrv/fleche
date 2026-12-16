@@ -36,6 +36,15 @@ The function is not executed.
 
 Returns the unique cache key (a digest string) that would be used for the given call.
 
+.. warning::
+
+   The key is a :class:`~fleche.digest.Digest`, not a plain :class:`str`.
+   Never return it from a cached function or put it inside one's result: the
+   value storage mistakes it for one of its own references and every later
+   ``.load()`` of that call raises :class:`KeyError`.  Convert it with
+   ``str(...)`` if you must keep it, or better, recompute it where you need
+   it.  See :ref:`digests-in-results`.
+
 ``.load(*args, **kwargs)``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
