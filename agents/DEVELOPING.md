@@ -108,7 +108,6 @@ Adding another sister package touches the same spots: `src/fleche-<x>/`,
 `release-please-config.json` (and the root's `exclude-paths`),
 `MANIFEST.in`, the root `[project.optional-dependencies]`,
 `_SISTER_PACKAGES` in `digest.py` if a built-in arm would accept its types, and a conda-forge feedstock.
-The conda-forge feedstock is maintained outside this repository and updates separately from the PyPI releases, so it can lag them (#1141).
 
 **Backends (config `type` strings):** `"memory"`, `"void"`, `"pickle"` / `"cloudpickle"` / `"dill"`, `"bagofholding_hdf"`, `"sql"` (**calls only**), `"ssh"` (whole-cache forwarding).
 Values and calls are stored separately so call records are queryable without deserializing heavy values.
