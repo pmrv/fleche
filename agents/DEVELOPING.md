@@ -13,7 +13,7 @@ pytest tests/                                          # all tests
 pytest tests/unit/digest/test_digest.py::test_name     # single test
 pytest -m smoke                                        # one-round-trip-per-optional-dep packaging sanity
 ty check src/                                          # type check (CI: .github/workflows/ty.yml)
-python benchmarks/run_benchmarks.py                    # benchmarks (writes benchmarks/results.csv)
+python benchmarks/run_benchmarks.py                    # benchmarks (writes benchmarks/results.csv, git-ignored)
 ```
 
 Python `>=3.11,<3.15`.

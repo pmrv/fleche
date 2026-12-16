@@ -15,3 +15,6 @@ src/fleche/_version.py
 .coverage.*
 coverage.xml
 htmlcov/
+
+# Written by benchmarks/run_benchmarks.py; CI keeps it as an artifact.
+benchmarks/results.csv
