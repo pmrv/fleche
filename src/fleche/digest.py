@@ -20,6 +20,14 @@ class Indigestible(Exception):
     pass
 
 
+def _resolve_cache(cache):
+    """Return ``cache``, or the current context's cache if it is None."""
+    if cache is None:
+        from .state import cache as get_cache
+        cache = get_cache()
+    return cache
+
+
 class Digest(str):
     def expand(self, cache=None) -> "Digest":
         """Expand a short digest prefix to its full-length digest using the cache.
@@ -30,10 +38,7 @@ class Digest(str):
         Returns:
             The full-length :class:`~fleche.digest.Digest`.
         """
-        if cache is None:
-            from .state import cache as get_cache
-            cache = get_cache()
-        return cache.expand(self)
+        return _resolve_cache(cache).expand(self)
 
     def shrink(self, cache=None) -> "Digest":
         """Shrink a digest to its shortest unambiguous prefix using the cache.
@@ -44,10 +49,7 @@ class Digest(str):
         Returns:
             The shortest unambiguous :class:`~fleche.digest.Digest` prefix.
         """
-        if cache is None:
-            from .state import cache as get_cache
-            cache = get_cache()
-        return cache.shrink(self)
+        return _resolve_cache(cache).shrink(self)
 
 
 DIGEST_LENGTH = 64
@@ -475,9 +477,7 @@ def _digest_bytes(value: Any) -> bytes:
             m.update(value.isoformat().encode())
         case datetime.time():
             m.update(value.isoformat().encode())
-        case staticmethod():
-            m.update(_digest_bytes(value.__func__))
-        case classmethod():
+        case staticmethod() | classmethod():
             m.update(_digest_bytes(value.__func__))
         case property():
             m.update(_digest_bytes((value.fget, value.fset, value.fdel)))
