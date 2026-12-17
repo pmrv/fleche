@@ -409,7 +409,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
   `Atoms` digests already compose from part digests, a `DataFrame`'s does not (row-wise `hash_pandas_object`), so that side needs a `hash_version` bump + `redigest`, or a wrapper carrying the saved digest (relaxing the `Digested` contract).
   A 16-store production census (in the thread) supports depth 0 for plain arrays: duplication from inlining is small (≤ ~5 % of reachable store bytes) and sits in small arrays a size threshold would miss, while per-file overhead dominates — except when a large leaf is both a top-level result and nested in another result, which only the size split catches.
   `Digest` elements stay back-references, so a result that contains a `Digest` as data saves fine but can never be loaded (#1108 is the field report: `.load()` raises `KeyError`, or would silently return the wrong object on a key collision);
-  whether that warrants a private marker type, a save-time refusal or a `str` conversion is undecided — the earlier census argued no caller returns digests as data, which #1108 disproves.
+  whether to refuse at save time or convert is open, but the maintainer rejects a wrapper type (it duplicates `Digest`'s own purpose) and holds that caching cache keys as data is not a well-defined use case — don't build support for it.
 
 **Known bugs**: #826 gc vs `PreparedCall`;
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
@@ -429,7 +429,8 @@ also #790).
 `digest.py` #834, #923;
 `storage/` #739, #760, #790, #833, #974, #975;
 `query.py` #962;
-tests/tooling #791, #869, #886, #982, #983;
+tests/tooling #791, #869, #886, #982;
+benchmark harness #150 (umbrella — read its newest comment: the storage `save` rows time an early return since #1072, and the digest rows are labelled per value but time 100);
 CI/packaging #900, #945, #946, #947, #976, #985.
 
 **Standing decisions**
