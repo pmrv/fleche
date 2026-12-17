@@ -98,7 +98,7 @@ executorlib = [
     "executorlib",
 ]
 ty = [
-    "ty == 1.2.0",
+    "ty == 1.4.0",
 ]
 
 [tool.ty.environment]
