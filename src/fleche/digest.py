@@ -20,15 +20,15 @@ class Indigestible(Exception):
     pass
 
 
-def _resolve_cache(cache):
-    """Return ``cache``, or the current context's cache if it is None."""
-    if cache is None:
-        from .state import cache as get_cache
-        cache = get_cache()
-    return cache
-
-
 class Digest(str):
+    @staticmethod
+    def _resolve_cache(cache):
+        """Return ``cache``, or the current context's cache if it is None."""
+        if cache is None:
+            from .state import cache as get_cache
+            cache = get_cache()
+        return cache
+
     def expand(self, cache=None) -> "Digest":
         """Expand a short digest prefix to its full-length digest using the cache.
 
@@ -38,7 +38,7 @@ class Digest(str):
         Returns:
             The full-length :class:`~fleche.digest.Digest`.
         """
-        return _resolve_cache(cache).expand(self)
+        return self._resolve_cache(cache).expand(self)
 
     def shrink(self, cache=None) -> "Digest":
         """Shrink a digest to its shortest unambiguous prefix using the cache.
@@ -49,7 +49,7 @@ class Digest(str):
         Returns:
             The shortest unambiguous :class:`~fleche.digest.Digest` prefix.
         """
-        return _resolve_cache(cache).shrink(self)
+        return self._resolve_cache(cache).shrink(self)
 
 
 DIGEST_LENGTH = 64
