@@ -247,7 +247,7 @@ class QueryIterator(Iterable[call.LazyCall]):
     ) -> "pd.DataFrame":
         """Return a pandas DataFrame summarizing queried calls.
 
-        Arguments and results are elided.
+        By default, arguments and results are elided.
 
         The DataFrame index will be the lookup key (digest) of each call.
         Columns are:
@@ -271,15 +271,16 @@ class QueryIterator(Iterable[call.LazyCall]):
             results (bool): if True, add results of queried calls to table
             shrink_keys (bool): if True (default), shrink each lookup key in the
                 index to its shortest unambiguous prefix via the owning cache's
-                ``shrink``.  Falls back to the full digest if shrinking raises
-                :class:`~fleche.storage.base.AmbiguousDigestError`.  Set to
-                ``False`` to keep full-length digests (cheaper on large caches).
+                ``shrink``.  Set to ``False`` to keep full-length digests
+                (cheaper on large caches).
 
         Returns:
             :class:`pandas.DataFrame`: table of all calls on cache
 
         Raises:
             ImportError: if pandas is not installed.
+            :class:`~fleche.storage.base.AmbiguousDigestError`: if *shrink_keys* is
+                set and a full-length key is ambiguous, which takes a SHA-256 collision.
         """
         _require_pandas()
         import pandas

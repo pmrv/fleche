@@ -241,39 +241,11 @@ class BaseCache(OperationContext):
         results=False,
         shrink_keys: bool = True,
     ) -> "pd.DataFrame":
-        """Return a pandas DataFrame summarizing cached calls via query().
+        """Return a pandas DataFrame summarizing all cached calls.
 
-        This implementation uses a fully-wildcard Call template to retrieve
-        all calls through ``self.query`` and then flattens metadata keys into
-        top-level columns for convenience.
-
-        By default, arguments and results are elided.
-
-        The DataFrame index will be the lookup key (digest) of each call.
-        Columns are:
-
-        - ``name``: the function name
-        - ``module``: the module name
-        - ``result``: if the *results* argument is ``True``
-        - metadata fields are flattened and added as columns directly
-
-        If given argument names collide with any of the above columns, they are prefixed by ``a_``.
-        Only requested arguments are loaded from cache.
-
-        Args:
-            arguments: add the given arguments (of the queried calls) as columns to the table.
-                Pass ``True`` to add all arguments, or a single string as a shortcut for a
-                one-element tuple.
-            results (bool): if True, add results of queried calls to table
-            shrink_keys (bool): if True (default), shrink each index entry to
-                its shortest unambiguous prefix.  Set to ``False`` to keep
-                full-length digests.
-
-        Returns:
-            :class:`pandas.DataFrame`: table of all calls on cache
-
-        Raises:
-            ImportError: if pandas is not installed.
+        Shorthand for ``self.query().table(...)`` with a fully-wildcard template;
+        see :meth:`~fleche.query.QueryIterator.table` for the columns, the
+        parameters and the exceptions raised.
         """
         tpl = call.QueryCall(
             name=None,
