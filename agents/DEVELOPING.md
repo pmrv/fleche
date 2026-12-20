@@ -43,7 +43,6 @@ SQLAlchemy is lazy the same way — `fleche.storage` resolves `Sql` and its `sql
 - **Conventional Commits** are required (`feat:`/`fix:`/`docs:`/`test:`/`chore:`/`refactor:`, `!` or `BREAKING CHANGE:` for breaks).
   Release-please derives version bumps and changelog from `main`'s commit history — non-conforming messages are ignored by the release tooling.
   See [Commit messages](#commit-messages) below.
-- Running inside a GitHub Action, **attribute commits to `claude[bot]`** (see [Commit attribution](#commit-attribution) below) so they aren't tagged to the workflow's PAT identity.
 - If a task spans a separate issue/PR, keep the detailed response there;
   only post a quick link back to the original.
 - Fail early when a dependency is missing;
@@ -456,23 +455,3 @@ Use `!` after the type/scope (or a `BREAKING CHANGE:` footer) for breaking API c
 `release-please-config.json` sets `bump-minor-pre-major`, so pre-1.0 a breaking marker bumps the minor version, not to `1.0.0`.
 A change that merely invalidates cache keys is not an API break: ship it as a `fix:` (or `feat:`) whose body explains the invalidation and points at `Cache.redigest()`;
 the version bump is not the place to carry that warning.
-
-## Commit attribution
-
-When running inside a GitHub Action, git may be authenticated as someone other than you (`.github/workflows/claude.yaml` authenticates through `claude-code-action`'s OAuth token;
-no workflow carries a user PAT).
-Without intervention, any commits you create would be attributed to that identity.
-Always attribute your commits to the bot identity instead:
-
-```
-git -c user.name="claude[bot]" \
-    -c user.email="claude[bot]@users.noreply.github.com" \
-    commit --author="claude[bot] <claude[bot]@users.noreply.github.com>" ...
-```
-
-Or set the identity once per session:
-
-```
-git config user.name "claude[bot]"
-git config user.email "claude[bot]@users.noreply.github.com"
-```
