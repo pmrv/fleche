@@ -364,6 +364,8 @@ discovery and merge rules are in [USAGE.md](USAGE.md#config-files--where-fleche-
   `ci-failure-summary.yml` triages every failed or timed-out run of the workflows in its `workflows:` list, bot-triggered runs included;
   the workflow downloads the failed-job logs, a Claude confined to Read/Grep/Glob inside that directory (no shell, no network, no GitHub token) writes the summary, and the workflow posts it — a PR comment, or an issue when no PR is found;
   it is shared with landau and assyst, and only its `workflows:` list may differ between the repos — keep the rest portable.
+  `claude-code-review.yml` reviews every PR from this repository (not forks, not bots) once with Claude — when it is opened or leaves draft — and posts findings as inline comments;
+  there is no `@claude` responder.
   The in-PR Claude app can't push under `.github/workflows/`;
   those edits need a maintainer.
 
