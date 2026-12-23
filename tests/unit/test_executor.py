@@ -36,7 +36,7 @@ class TestIsFlecheFunction:
     functions (which own a ``fleche`` :class:`~types.SimpleNamespace` helper
     bundle) and everything else (plain functions, BoundWrappers, arbitrary
     callables).  A false positive here would send a non-fleche callable
-    through the cache-hit branch and try to call ``func.fleche.contains(...)``
+    through the cache-hit branch and try to call ``func.fleche.load(...)``
     on it.
     """
 
@@ -324,6 +324,76 @@ class TestWrapExecutor:
         assert kwargs == {}
         # And the miss should have populated the cache.
         assert cache1.contains(add.digest(7, 8))
+
+    def test_eviction_after_contains_does_not_raise(self):
+        """An eviction racing with ``submit`` never surfaces a KeyError (#961).
+
+        ``contains`` evicts the entry it just reported, standing in for a
+        concurrent eviction right after a membership check; ``submit`` must
+        not depend on that answer still holding when it loads.
+        """
+        class EvictAfterContains(Cache):
+            def contains(self, key):
+                found = super().contains(key)
+                if found:
+                    self.evict(key)
+                return found
+
+        @fleche.fleche
+        def add(a, b):
+            return a + b
+
+        executor = _StubExecutor()
+        wrap_executor(executor)
+        with cache(EvictAfterContains(ValueMemory({}), CallMemory({}))):
+            add(2, 3)
+            assert executor.submit(add, 2, 3).result() == 5
+
+    def test_dangling_result_value_is_a_miss(self):
+        """A call record whose result value is gone is submitted, not raised."""
+        @fleche.fleche
+        def add(a, b):
+            return a + b
+
+        cache1 = Cache(ValueMemory({}), CallMemory({}))
+        executor = _StubExecutor()
+        wrap_executor(executor)
+        with cache(cache1):
+            add(2, 3)
+            key = add.digest(2, 3)
+            cache1.values.evict(cache1.calls.load(key).result)
+            assert cache1.contains(key)
+
+            assert executor.submit(add, 2, 3).result() == 5
+            assert len(executor.calls) == 1
+            assert add.load(2, 3) == 5
+
+    def test_cache_hit_digests_arguments_once(self):
+        """A hit computes the lookup key once, however large the arguments."""
+        class Counted:
+            digests = 0
+
+            def __digest__(self):
+                type(self).digests += 1
+                return "0" * 64
+
+        @fleche.fleche
+        def f(x):
+            return 1
+
+        arg = Counted()
+        with cache(Cache(ValueMemory({}), CallMemory({}))):
+            f(arg)
+            Counted.digests = 0
+            f.digest(arg)
+            per_key = Counted.digests
+            assert per_key > 0
+
+            Counted.digests = 0
+            executor = _NeverSubmitExecutor()
+            wrap_executor(executor)
+            assert executor.submit(f, arg).result() == 1
+        assert Counted.digests == per_key
 
     def test_executor_reserved_kwargs_are_split_from_payload(self):
         """Keyword-only params on ``submit`` go to the executor, not the callable.

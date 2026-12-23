@@ -97,9 +97,15 @@ def wrap_executor(executor):
             original_submit, kwargs
         )
 
-        if func.fleche.contains(*args, **func_kwargs):
+        # Load directly instead of asking contains() first: an entry evicted
+        # between the two calls is an ordinary miss, not an error.
+        try:
+            result = func.fleche.load(*args, **func_kwargs)
+        except KeyError:
+            pass
+        else:
             fut: Future = Future()
-            fut.set_result(func.fleche.load(*args, **func_kwargs))
+            fut.set_result(result)
             return fut
 
         bound = func.fleche.bind(*args, **func_kwargs)
