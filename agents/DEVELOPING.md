@@ -188,7 +188,7 @@ Values and calls are stored separately so call records are queryable without des
   Never mix call and value keys in one `Cache.shrink`.
   `redigest` has no rollback, by design;
   `gc` is mark-and-sweep, following sub-references when the value storage satisfies `HasChildDigests`.
-  `SizeLimitedMixin` scans every call at init (#920) and evicts at random — override `_pick_eviction_target`.
+  `SizeLimitedMixin` scans every call at init (#920, open PR #1152 seeds `_keys` from `calls.list()` instead) and evicts at random — override `_pick_eviction_target`.
 - `query.py` — `QueryIterator.calls` is a zero-arg factory, so an iterator is re-iterable and reflects current cache state.
   `.table()` shrinks keys to unambiguous prefixes by default (`shrink_keys=False` on big caches) and prefixes clashing argument names with `a_`.
   `latest`/`oldest` need `Runtime` metadata: `ValueError` if no match carries it, `IndexError` if nothing matches.
@@ -423,8 +423,8 @@ also #790).
 
 **Feature requests**: #829, #854, #855.
 
-**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960, #961;
-`caches.py` #688, #710, #711, #761, #762, #789, #809, #920, #921;
+**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960, #961 (open PR #1151);
+`caches.py` #688, #710, #711, #761, #762, #789, #809, #920 (open PR #1152), #921;
 `config.py` #708, #884, #922;
 `remote.py` #737, #832, #944;
 `digest.py` #834;
