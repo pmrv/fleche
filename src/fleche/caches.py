@@ -970,9 +970,6 @@ class SizeLimitedMixin(BaseCache):
         if hasattr(super(), '__post_init__'):
             super().__post_init__(*args, **kwargs)  # ty: ignore
         object.__setattr__(self, '_lock', _PicklableRLock())
-        # Take the keys records are filed under rather than recomputing them from
-        # the records: only the stored keys can be evicted, and listing them does
-        # not load anything.
         object.__setattr__(self, '_keys', set(self.calls.list()))
 
     # ------------------------------------------------------------------
