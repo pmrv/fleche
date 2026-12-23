@@ -188,7 +188,7 @@ Values and calls are stored separately so call records are queryable without des
   Never mix call and value keys in one `Cache.shrink`.
   `redigest` has no rollback, by design;
   `gc` is mark-and-sweep, following sub-references when the value storage satisfies `HasChildDigests`.
-  `SizeLimitedMixin` scans every call at init (#920) and evicts at random — override `_pick_eviction_target`.
+  `SizeLimitedMixin` lists the stored call keys at init, without loading records, and evicts at random — override `_pick_eviction_target`.
 - `query.py` — `QueryIterator.calls` is a zero-arg factory, so an iterator is re-iterable and reflects current cache state.
   `.table()` shrinks keys to unambiguous prefixes by default (`shrink_keys=False` on big caches) and prefixes clashing argument names with `a_`.
   `latest`/`oldest` need `Runtime` metadata: `ValueError` if no match carries it, `IndexError` if nothing matches.
