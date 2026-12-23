@@ -1,6 +1,7 @@
 """Tests for SizeLimitedCache."""
 from fleche.call import Call, QueryCall
 from fleche.caches import Cache, SizeLimitedCache
+from fleche.digest import DIGEST_LENGTH, Digest
 from fleche.storage.memory import ValueMemory, CallMemory
 
 from tests.fixtures import run_workers
@@ -123,3 +124,38 @@ def test_keys_initialized_from_existing_storage():
     # Saving one more should trigger eviction down to max_size
     slc.save(make_call("f", 99, 99))
     assert len(slc._keys) <= 2
+
+
+def test_size_limit_enforced_when_stored_keys_have_drifted():
+    """Records filed under a key their contents no longer digest to are still tracked and evicted.
+
+    This is the state a digest change leaves behind until ``redigest()`` runs.
+    """
+    base = Cache(values=ValueMemory({}), calls=CallMemory({}))
+    stale = {Digest(str(i) * DIGEST_LENGTH) for i in range(3)}
+    for i, stale_key in enumerate(sorted(stale)):
+        key = base.save(make_call("f", i, i))
+        record = base.calls.load(key)
+        base.calls.evict(key)
+        base.calls.put(record, stale_key)
+
+    slc = SizeLimitedCache(values=base.values, calls=base.calls, max_size=1)
+    assert slc._keys == stale
+
+    slc.save(make_call("f", 99, 99))
+    remaining = set(slc.calls.list())
+    assert len(remaining) == 1
+    assert slc._keys == remaining
+
+
+def test_init_does_not_load_records(monkeypatch):
+    """Opening a size-limited cache over existing storage only lists keys."""
+    base = Cache(values=ValueMemory({}), calls=CallMemory({}))
+    keys = {base.save(make_call("f", i, i)) for i in range(3)}
+
+    def fail(self, key):
+        raise AssertionError(f"loaded {key}")
+
+    monkeypatch.setattr(CallMemory, "get", fail)
+    slc = SizeLimitedCache(values=base.values, calls=base.calls, max_size=5)
+    assert slc._keys == keys
