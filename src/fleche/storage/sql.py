@@ -32,7 +32,7 @@ with ImportAlarm(
         delete,
     )
     from sqlalchemy import event
-    from sqlalchemy.exc import DBAPIError, OperationalError
+    from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
     from sqlalchemy.orm import (
         declarative_base,
         sessionmaker,
@@ -265,6 +265,14 @@ def _is_deadlock(error: "OperationalError") -> bool:
     return bool(args) and args[0] == 1213
 
 
+def _is_stale_read(error: "OperationalError") -> bool:
+    """Whether *error* is MariaDB refusing to write a row that changed since
+    our transaction read it (1020, raised under ``innodb_snapshot_isolation``,
+    the default since 11.6)."""
+    args = getattr(error.orig, "args", ())
+    return bool(args) and args[0] == 1020
+
+
 @dataclass(frozen=True)
 class Sql(PerKeyLockMixin, CallStorage):
     """SQLAlchemy-backed CallStorage with JSON metadata and DB-backed expand()."""
@@ -347,6 +355,17 @@ class Sql(PerKeyLockMixin, CallStorage):
             result=call.result if call.result is None else str(call.result),
         )
         session.add(call_model)
+        # The per-key lock only covers this process: another one may have
+        # inserted the same call since the SELECT above.  Flush the
+        # row on its own, so that only errors from it are taken for a collision.
+        try:
+            session.flush()
+        except IntegrityError:
+            session.rollback()
+            if not self._contains(key):
+                raise
+            logger.debug("Call %s was saved concurrently, keeping that record", key)
+            return key
 
         for i, (k, v) in enumerate(call.arguments.items()):
             session.add(
@@ -439,10 +458,16 @@ class Sql(PerKeyLockMixin, CallStorage):
                 try:
                     return self._persist_call(call, key)
                 except OperationalError as e:
-                    if not _is_deadlock(e):
+                    stale = _is_stale_read(e)
+                    if not stale and not _is_deadlock(e):
                         raise
-                    logger.debug("Deadlock saving call %s, retrying", key)
                     self._local.session.rollback()
+                    # Only rows of this very call are read and then written, so
+                    # a stale one means another process just replaced it.
+                    if stale and self._contains(key):
+                        logger.debug("Call %s was replaced concurrently, keeping that record", key)
+                        return key
+                    logger.debug("Conflict saving call %s, retrying", key)
                     time.sleep(0.01 * attempt)
             return self._persist_call(call, key)
 

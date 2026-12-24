@@ -164,10 +164,9 @@ Known limitations
 
 * If the server is unreachable, every cached call raises SQLAlchemy's
   ``OperationalError``; nothing is computed in its place.
-* When concurrent workers compute *the same* call, some of them can see an
-  ``IntegrityError`` raised from the decorated function, although the stored
-  record is correct.
+* When concurrent workers compute *the same* call, each of them runs it, and
+  a worker that finds the record already inserted by another keeps that one.
 
-Both are tracked in `#1047 <https://github.com/pmrv/fleche/issues/1047>`_.  Concurrent workers opening an empty
+The first is tracked in `#1047 <https://github.com/pmrv/fleche/issues/1047>`_.  Concurrent workers opening an empty
 database at once, and MariaDB deadlocks between concurrent writers, are
 handled: ``Sql`` retries schema creation and deadlocked transactions.
