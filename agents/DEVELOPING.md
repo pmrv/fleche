@@ -207,6 +207,7 @@ Values and calls are stored separately so call records are queryable without des
   the first key signs and all keys verify.
   `pickle_file._from_file` maps `SignatureMismatch` (well-formed signature no held key verifies) to `UnverifiedEntry` and any other `SignatureError` (malformed) to `CorruptEntry` — both read as a miss, but only the latter is evicted.
 - `executor.py` — `wrap_executor` patches `.submit`: cached calls return a completed `Future`, and every other callable is `BoundWrapper`-bound so nested fleche calls see the active cache.
+  The hit check is one `load` (no prior `contains`) — an entry evicted mid-submit, or a call record whose result value is gone, raises `KeyError` and falls through to the wrapped executor as a miss.
 - `__main__.py` — `python -m fleche remote --serve`, routed here rather than `python -m fleche.remote` so `runpy` doesn't import `remote.py` twice.
 - `remote.py` — `SshCache` forwards every cache op over one persistent SSH subprocess with length-prefixed **cloudpickle** frames.
   The `info` handshake warns on version skew and caches `read_only`;
@@ -375,6 +376,8 @@ Map of open design work.
 Issue numbers are the entry points — fetch them before re-litigating.
 This section tracks **current state only**: when a PR merges, move whatever an agent needs to know into the reference sections above and delete its entry here.
 Git history is the changelog — no PR numbers, dates or release versions here.
+Reference issues as plain `#N`;
+a closing keyword (`closes #N`) in a commit body or PR description closes the issue when the commit reaches `main`, so write one only when the PR itself completes the issue.
 
 **Open design directions**
 
@@ -418,12 +421,12 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 #895 cache hits return a plain `Future` (accepted);
 #918 destructuring ignores digest hooks;
 #1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too;
-#1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
+#1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit — open PR #1155;
 also #790).
 
 **Feature requests**: #829, #854, #855.
 
-**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960, #961 (open PR #1151);
+**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960;
 `caches.py` #688, #710, #711, #761, #762, #789, #809, #920 (open PR #1152), #921;
 `config.py` #708, #884, #922;
 `remote.py` #737, #832, #944;
