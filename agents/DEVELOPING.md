@@ -378,6 +378,7 @@ This section tracks **current state only**: when a PR merges, move whatever an a
 Git history is the changelog — no PR numbers, dates or release versions here.
 Reference issues as plain `#N`;
 a closing keyword (`closes #N`) in a commit body or PR description closes the issue when the commit reaches `main`, so write one only when the PR itself completes the issue.
+The scan is plain text — quotes and backticks do not protect a keyword — so when writing *about* a closing keyword, use a placeholder instead of a real issue number.
 
 **Open design directions**
 
