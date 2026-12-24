@@ -262,7 +262,8 @@ Values and calls are stored separately so call records are queryable without des
   MySQL needs `VARCHAR(255)` on indexed columns.
   Across processes sharing one server database,
   `_create_schema` retries `create_all` (concurrent first opens race on `CREATE TABLE`) and `save` retries a transaction aborted as a deadlock victim (InnoDB 1213, Postgres `40P01`/`40001`, up to `_DEADLOCK_ATTEMPTS`);
-  `regression/test_sql_non_sqlite_backends.py::test_concurrent_processes_on_fresh_database` pins both against real servers.
+  a call another process inserted (`IntegrityError` on the row's flush) or replaced (MariaDB 1020) since our `SELECT` counts as saved, and that record is kept;
+  `regression/test_sql_non_sqlite_backends.py::test_concurrent_processes_on_fresh_database` pins the retries against real servers.
 - `destructuring.py` — `DestructuringMixin` stores containers, dataclasses and attrs instances as separately stored parts (`remaining_depth`), composed **above** `ValueMixin`.
   `Digested*` markers keep digest equivalence via `__digest__` and rebuild fields via `object.__new__` + `__setattr__`, so `init=False`/`InitVar`/frozen/slots round-trip.
   Records whose class resolves any pickle hook (`__getstate__`, `__setstate__`, `__reduce__`, ...) to something other than `object`'s are never claimed by the dataclass/attrs predicates, so they are stored whole and the serializer runs the hooks (#1104);
@@ -417,9 +418,7 @@ Git history is the changelog — no PR numbers, dates or release versions here.
 #893/#903 multi-bag `filelock.Timeout` under contention;
 #895 cache hits return a plain `Future` (accepted);
 #918 destructuring ignores digest hooks;
-#1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too;
-#1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit;
-also #790).
+#1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too.
 
 **Feature requests**: #829, #854, #855.
 

@@ -26,6 +26,8 @@ Why these specific assertions:
     ``create_all`` check-then-create race and for InnoDB picking concurrent
     inserts as deadlock victims (error 1213), both of which ``Sql`` now
     retries.
+  * Concurrent processes saving the same calls: regression for the loser of
+    the insert race raising ``IntegrityError`` out of ``save`` (#1047).
 """
 
 import os
@@ -260,5 +262,32 @@ def test_concurrent_processes_on_fresh_database(empty_database_url):
     sql = Sql(empty_database_url)
     try:
         assert len(list(sql.list())) == 160
+    finally:
+        sql.engine.dispose()
+
+
+def _save_same_calls(url, worker):
+    sql = Sql(url)
+    try:
+        for i in range(50):
+            sql.save(
+                Call(
+                    name="square",
+                    arguments={"x": i},
+                    metadata={"worker": {"id": worker}},
+                    result=None,
+                )
+            )
+    finally:
+        sql.engine.dispose()
+
+
+def test_concurrent_processes_saving_same_calls(empty_database_url):
+    """Processes that computed the same calls can all save them (#1047)."""
+    with ProcessPoolExecutor(8) as pool:
+        list(pool.map(_save_same_calls, [empty_database_url] * 8, range(8)))
+    sql = Sql(empty_database_url)
+    try:
+        assert len(list(sql.list())) == 50
     finally:
         sql.engine.dispose()

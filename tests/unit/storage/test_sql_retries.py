@@ -69,6 +69,20 @@ def test_save_retries_deadlock(monkeypatch, error):
     assert list(sql.list()) == [key]
 
 
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced", "evicted"])
+def test_save_on_stale_read(monkeypatch, replaced):
+    """MariaDB's 1020 keeps the other process' record, or retries if it is gone."""
+    sql = Sql()
+    call = Call(name="f", arguments={"x": 1}, result=None)
+    if replaced:
+        sql.save(call)
+    error = _operational_error(1020, "Record has changed since last read in table 'calls'")
+    calls = _fail_first(monkeypatch, Sql, "_persist_call", [error])
+    key = sql.save(call)
+    assert len(calls) == (1 if replaced else 2)
+    assert list(sql.list()) == [key]
+
+
 def test_save_does_not_retry_other_errors(monkeypatch):
     sql = Sql()
     calls = _fail_first(
