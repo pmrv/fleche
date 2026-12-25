@@ -388,7 +388,11 @@ The scan is plain text — quotes and backticks do not protect a keyword — so 
   #440): raw-bytes digests behind a `hash_version` bump, `blake2b` switch (#615), double cache+storage locking, HDF5 open per access, `Sql` fsync per key.
   `Sql` call-store size (#1101, measured schema variants in the issue): hex-text digests are stored 2–3× per row;
   BLOB digests plus composite `WITHOUT ROWID` keys shrink it ~2.3×, with no `hash_version` bump, but existing DBs need a schema version and a copy migration.
+  Cache hits on NFS (#1158, measured in the issue): `Sql._fetch_call` sends three SELECTs per load (call row, lazy arguments, metadata) and `FileStorage._path` runs `root.mkdir()` on every `get`.
 - Cold value tier for HPC (#552).
+- `CacheStack` write placement (#1159;
+  #1160 is the per-function decorator variant, to prototype separately): make the level that receives new results configurable, so a fast node-local cache can front a slow shared one;
+  the issue also notes `_backfill` fetches argument values a hit does not need, and that `SizeLimitedCache` bounds call records only, leaving values behind.
 - Config redesign (#568), explicit config location (#1019), Linux-only XDG assumptions (#868, #885).
 - Path handling (#516, #517, #522, #33): files stored by content, restored as `TempPath`s;
   the open PR #797 implements it, and #1132 lists what must land before it ships in a release:
