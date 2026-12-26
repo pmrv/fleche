@@ -58,7 +58,7 @@ following **lowercase** identifiers:
     (:class:`~fleche.storage.ValueBagOfHoldingH5File` /
     :class:`~fleche.storage.CallBagOfHoldingH5File`).
     Required: ``root``.
-    Optional: ``lock_timeout`` (float, default ``1.0``) — file-lock acquisition timeout (s).
+    Optional: ``lock_timeout`` (float, default ``60.0``) — file-lock acquisition timeout (s).
     Optional: ``version_validator`` (str, default omitted) — version validation
     strategy passed to :meth:`bagofholding:bagofholding.h5.bag.H5Bag.load`.  One of ``"exact"``, ``"semantic-minor"``,
     ``"semantic-major"``, ``"none"``.  When omitted, bagofholding's default applies.

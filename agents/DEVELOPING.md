@@ -254,7 +254,7 @@ Values and calls are stored separately so call records are queryable without des
   `list`/`_contains` never see staging groups, a refused save drops its staging group, and every `put` sweeps staging leftovers of dead writers from its bag.
   `rebag` rewrites through `put` for the same reason.
   Staging covers writes that end with the bag closed (exceptions, Ctrl-C/`SIGINT`), not SIGKILL or default-handler `SIGTERM` while `H5Bag.save` holds the bag open: HDF5 then leaves its open-for-write flag set and the whole bag unreadable, so `save` into it raises a raw `OSError` (pre-existing, unfixed).
-  Check #893 before touching `lock_timeout`.
+  `lock_timeout` defaults to 60 s because writers of one bag queue on its lock (#893).
 - `memory.py` — `put`/`get` deep-copy.
 - `sql.py` — `Sql` stores calls only and is not a `StorageBackend`: it saves in one transaction and evicts with one `DELETE`, child rows going by `ON DELETE CASCADE` (SQLite needs `foreign_keys=ON` per connection).
   `query` always pushes name/module/version/code/argument filters to SQL, metadata filters only when every value is a simple scalar, and re-checks metadata in Python regardless.
@@ -422,7 +422,7 @@ The scan is plain text — quotes and backticks do not protect a keyword — so 
 
 **Known bugs**: #826 gc vs `PreparedCall`;
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
-#893/#903 multi-bag `filelock.Timeout` under contention;
+#903 a multi-bag `put` still raises `filelock.Timeout` once `lock_timeout` (60 s) runs out;
 #895 cache hits return a plain `Future` (accepted);
 #918 destructuring ignores digest hooks;
 #1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too;

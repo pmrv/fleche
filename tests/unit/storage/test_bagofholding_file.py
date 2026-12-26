@@ -1,4 +1,6 @@
 import logging
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -622,6 +624,33 @@ def test_load_fails_after_timeout_raises_keyerror(tmp_path, caplog):
         assert "Failed to read" in caplog.text
     finally:
         holder.release()
+
+
+def test_default_timeout_outlasts_slow_writer(tmp_path):
+    """#893: writers queued behind a slow one must wait their turn, not raise."""
+    pytest.importorskip("bagofholding")
+    import filelock
+
+    s = BagOfHoldingH5FileBackend(tmp_path)
+    key = Digest("ab" + "1" * 62)
+
+    held, released = threading.Event(), threading.Event()
+
+    def slow_writer():
+        with filelock.FileLock(s._lock_path(key)):
+            held.set()
+            time.sleep(1.5)
+            released.set()
+
+    writer = threading.Thread(target=slow_writer)
+    writer.start()
+    try:
+        assert held.wait(10)
+        s.put("content", key)
+        assert released.is_set(), "put did not wait for the lock"
+    finally:
+        writer.join()
+    assert s.get(key) == "content"
 
 
 def test_save_releases_lock(tmp_path):
