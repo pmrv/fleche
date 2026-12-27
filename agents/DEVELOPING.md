@@ -422,7 +422,6 @@ The scan is plain text — quotes and backticks do not protect a keyword — so 
 
 **Known bugs**: #826 gc vs `PreparedCall`;
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
-#903 a multi-bag `put` still raises `filelock.Timeout` once `lock_timeout` (60 s) runs out;
 #895 cache hits return a plain `Future` (accepted);
 #918 destructuring ignores digest hooks;
 #1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too;
