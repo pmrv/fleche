@@ -121,8 +121,11 @@ class BagOfHoldingH5FileBackend(FileStorage):
     # Maximum seconds to wait to acquire a file lock: on reads the lock is
     # then skipped with a warning logged, on writes filelock.Timeout is
     # raised.  Lives here rather than on FileStorage because this is the only
-    # backend that still locks.
-    lock_timeout: float = 1.0
+    # backend that still locks.  All writers of a bag queue on one lock, so the
+    # last of N waits for N-1 whole writes: large values on a network filesystem
+    # take that well past a second (#893).  Waiting long is cheap: the OS drops
+    # the flock of a process that dies.
+    lock_timeout: float = 60.0
     # Init-only: skip the check that `prefix_length` matches the files already in
     # root.  Only allowed together with an explicit `prefix_length`; the storage
     # then blindly operates on files of exactly that length, ignoring all others —
