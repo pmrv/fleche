@@ -424,6 +424,7 @@ The scan is plain text — quotes and backticks do not protect a keyword — so 
 #1108 a result containing a `Digest` saves but never loads (destructuring reads it back as a back-reference — every value backend, workaround `str(...)`);
 #895 cache hits return a plain `Future` (accepted);
 #918 destructuring ignores digest hooks;
+#903 a multi-bag `put` that exhausts `lock_timeout` still raises `filelock.Timeout` out of the cached call, while `get` only warns and reads anyway — content-addressed dedup concentrates writers of one value onto one bag's lock;
 #1135 a split-out child's depth, unlike its size, is not reset at the split, so every ancestor of a split-out node is split out too;
 #1047 concurrent workers computing the same call on the `sql` backend can raise `IntegrityError` out of the decorated function (a duplicate insert should count as a hit — open PR #1155;
 also #790).
