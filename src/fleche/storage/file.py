@@ -42,14 +42,16 @@ class FileStorage(StorageBackend):
     def __post_init__(self) -> None:
         object.__setattr__(self, "root", Path(self.root).expanduser().absolute().resolve())
 
+    # Only `put` creates `root`: a `mkdir` in the read paths would cost every
+    # cache hit an extra round trip on a network filesystem.
     def _path(self, key: str) -> Path:
-        self.root.mkdir(parents=True, exist_ok=True)
         return self.root / key
 
     def list(self) -> Iterable[Digest]:
         # ".lock" files linger in caches written by fleche < 0.22; dot-files
         # cover in-flight atomic-write temp files (and are good hygiene).
-        self.root.mkdir(parents=True, exist_ok=True)
+        if not self.root.exists():
+            return ()
         return (
             Digest(p.name)
             for p in self.root.iterdir()
@@ -62,6 +64,7 @@ class FileStorage(StorageBackend):
         self._path(key).unlink(missing_ok=True)
 
     def put(self, value: Any, key: Digest) -> Digest:
+        self.root.mkdir(parents=True, exist_ok=True)
         _atomic_write(self._path(key), lambda tmp: self._to_file(value, tmp))
         return key
 

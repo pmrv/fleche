@@ -243,7 +243,8 @@ Values and calls are stored separately so call records are queryable without des
   There is deliberately no inherited `to_config`: each concrete class writes its own, and `storage_to_config` checks the exact class so a subclass can't round-trip as its parent.
 - `file.py` — `FileStorage` is **lock-free**: `put` writes a dot-prefixed temp sibling and renames it into place, so `_to_file` must write a complete file at whatever path it gets.
   `list()` skips `*.lock` and dot-files;
-  legacy `*.lock` litter is deliberately not swept.
+  legacy `*.lock` litter is deliberately not swept;
+  only `put` creates `root`, reads treat a missing one as empty.
 - `pickle_file.py` — serializers come from a lazily-importing `_SERIALIZERS` registry;
   gzip is detected by magic on read.
 - `bagofholding_file.py` — the only backend that still locks (`filelock`, `lock_timeout`), and only in **multi-bag** mode (`prefix_length > 0`, default `2`), where one `.h5` is shared by keys and mutated in place.
@@ -388,7 +389,7 @@ The scan is plain text — quotes and backticks do not protect a keyword — so 
   #440): raw-bytes digests behind a `hash_version` bump, `blake2b` switch (#615), double cache+storage locking, HDF5 open per access, `Sql` fsync per key.
   `Sql` call-store size (#1101, measured schema variants in the issue): hex-text digests are stored 2–3× per row;
   BLOB digests plus composite `WITHOUT ROWID` keys shrink it ~2.3×, with no `hash_version` bump, but existing DBs need a schema version and a copy migration.
-  Cache hits on NFS (#1158, measured in the issue): `Sql._fetch_call` sends three SELECTs per load (call row, lazy arguments, metadata) and `FileStorage._path` runs `root.mkdir()` on every `get`.
+  Cache hits on NFS (#1158, measured in the issue): `Sql._fetch_call` sends three SELECTs per load (call row, lazy arguments, metadata).
 - Cold value tier for HPC (#552).
 - `CacheStack` write placement (#1159;
   #1160 is the per-function decorator variant, to prototype separately): make the level that receives new results configurable, so a fast node-local cache can front a slow shared one;
