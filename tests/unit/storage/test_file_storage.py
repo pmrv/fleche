@@ -106,3 +106,31 @@ def test_evict_removes_entry(tmp_path):
 
     storage.evict(key)
     assert not (tmp_path / str(key)).exists()
+
+
+def test_reads_treat_missing_root_as_empty_and_do_not_create_it(tmp_path):
+    root = tmp_path / "nested" / "root"
+    storage = PickleFile.with_pickle(root)
+    key = digest("absent")
+
+    assert list(storage.list()) == []
+    assert not storage.contains(key)
+    with pytest.raises(KeyError):
+        storage.load(key)
+    storage.evict(key)
+    assert not root.parent.exists()
+
+    assert storage.load(storage.save("value")) == "value"
+
+
+def test_reads_do_not_mkdir(tmp_path, monkeypatch):
+    storage = PickleFile.with_pickle(tmp_path)
+    key = storage.save("value")
+
+    def no_mkdir(self, *args, **kwargs):
+        raise AssertionError(f"mkdir({self}) while reading")
+
+    monkeypatch.setattr(Path, "mkdir", no_mkdir)
+    assert storage.load(key) == "value"
+    assert storage.contains(key)
+    assert list(storage.list()) == [key]
