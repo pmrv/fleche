@@ -438,7 +438,6 @@ also #790).
 `remote.py` #737, #832, #944;
 `digest.py` #834;
 `storage/` #739, #760, #790, #833, #974, #975;
-`query.py` #962;
 tests/tooling #791, #869, #886, #982;
 benchmark harness #150 (umbrella — read its newest comment: the storage `save` rows time an early return since #1072, and the digest rows are labelled per value but time 100);
 CI/packaging #900, #945, #946, #947, #976, #985.
