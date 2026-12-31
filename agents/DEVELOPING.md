@@ -432,7 +432,7 @@ also #790).
 
 **Feature requests**: #829, #854, #855.
 
-**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #901, #960;
+**Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #960;
 `caches.py` #688, #710, #711, #761, #762, #789, #809, #920 (open PR #1152), #921;
 `config.py` #708, #884, #922;
 `remote.py` #737, #832, #944;
