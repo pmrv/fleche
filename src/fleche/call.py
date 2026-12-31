@@ -219,9 +219,8 @@ class Call:
     @classmethod
     def from_call(cls, func, *args, **kwargs):
         p = _get_profile(func)
-        bound = p.signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        return cls(p.qualname, dict(bound.arguments), module=p.module, version=p.version, code_digest=p.code_digest)
+        arguments = dict(bind(func, args, kwargs, apply_defaults=True))
+        return cls(p.qualname, arguments, module=p.module, version=p.version, code_digest=p.code_digest)
 
     def to_lookup_key(self) -> "Digest":
         # Iterate explicitly in the preserved parameter order; do not sort
