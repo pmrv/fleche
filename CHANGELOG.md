@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.27.0](https://github.com/pmrv/fleche/compare/0.26.1...0.27.0) (2027-01-01)
+
+
+### Features
+
+* **storage:** fold values by summed size with a remaining_size on value backends ([#1098](https://github.com/pmrv/fleche/issues/1098)) ([e503f73](https://github.com/pmrv/fleche/commit/e503f737cfb7e6f0789229ec183976bb7222ec76))
+
+
+### Bug Fixes
+
+* **config:** do not report a template builder's TypeError as bad arguments ([#1169](https://github.com/pmrv/fleche/issues/1169)) ([523ac40](https://github.com/pmrv/fleche/commit/523ac4010b44d75334da56146784b5b977c78db3))
+* **executor:** treat an entry evicted during submit as a miss ([#1151](https://github.com/pmrv/fleche/issues/1151)) ([18d49be](https://github.com/pmrv/fleche/commit/18d49be263572ef4e79e20b6611751b903602044))
+* **metadata:** Runtime.keys omits cputime/systime without resource ([#1137](https://github.com/pmrv/fleche/issues/1137)) ([859799f](https://github.com/pmrv/fleche/commit/859799f66ab0eed07fdafc0fbca3d2db829c734e))
+* **storage:** do not create the root directory when reading file storage ([#1165](https://github.com/pmrv/fleche/issues/1165)) ([613d176](https://github.com/pmrv/fleche/commit/613d1764f1924da70453fa2d361c0e453361f45a))
+* **storage:** wait up to 60 s for a multi-bag lock by default ([#1162](https://github.com/pmrv/fleche/issues/1162)) ([2feeba6](https://github.com/pmrv/fleche/commit/2feeba60a0f5eb661cc00fd7afacc3a0ec98a341))
+
 ## [0.26.1](https://github.com/pmrv/fleche/compare/0.26.0...0.26.1) (2026-12-07)
 
 
