@@ -383,7 +383,7 @@ The scan is plain text — quotes and backticks do not protect a keyword — so 
 
 **Open design directions**
 
-- Concurrency (#444): `gc` #450, `expand` lock scope #453, gc vs in-flight `PreparedCall` #826;
+- Concurrency (#444): `gc` #450, `redigest` save+evict atomicity #451, `expand` lock scope #453, gc vs in-flight `PreparedCall` #826;
   `BackgroundSaveMixin` #447 for off-hot-path I/O.
 - Performance (#625, read its newest comment;
   #440): raw-bytes digests behind a `hash_version` bump, `blake2b` switch (#615), double cache+storage locking, HDF5 open per access, `Sql` fsync per key.
@@ -434,7 +434,7 @@ also #790).
 
 **Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #960;
 `caches.py` #688, #710, #711, #761, #762, #789, #809, #920 (open PR #1152), #921;
-`config.py` #708, #884, #922;
+`config.py` #708, #884, #922 (open PR #1169);
 `remote.py` #737, #832, #944;
 `digest.py` #834;
 `storage/` #739, #760, #790, #833, #974, #975;
