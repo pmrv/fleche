@@ -1,6 +1,6 @@
 from fleche import storage
 from fleche.caches import BaseCache, Cache, CachePool, CacheStack, ReadOnlyCache, SizeLimitedCache
-from fleche.config import cache_from_config
+from fleche.config import _CACHE_TEMPLATES, cache_from_config
 import pytest
 
 
@@ -292,6 +292,19 @@ def test_template_missing_required_arg_raises():
 def test_template_unexpected_arg_raises(tmp_path):
     with pytest.raises(ValueError, match="Invalid arguments for cache template 'memory'"):
         cache_from_config({"template": "memory", "root": str(tmp_path)})
+
+
+def test_template_builder_type_error_propagates(monkeypatch):
+    """A TypeError from inside a builder is not reported as a bad config argument."""
+    error = TypeError("bug in the builder")
+
+    def build(root):
+        raise error
+
+    monkeypatch.setitem(_CACHE_TEMPLATES, "broken", build)
+    with pytest.raises(TypeError) as excinfo:
+        cache_from_config({"template": "broken", "root": "somewhere"})
+    assert excinfo.value is error
 
 
 # --- public entry point ------------------------------------------------------
