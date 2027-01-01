@@ -1,6 +1,6 @@
 {
   ".": "0.26.1",
   "src/fleche-numpy": "1.1.0",
-  "src/fleche-pandas": "1.1.0",
+  "src/fleche-pandas": "1.2.0",
   "src/fleche-ase": "1.1.1"
 }
