@@ -434,7 +434,7 @@ also #790).
 
 **Open refactor issues**, by area (check before refactoring nearby): `wrapper.py`/`call.py`/`executor.py` #639, #788, #960;
 `caches.py` #688, #710, #711, #761, #762, #789, #809, #920 (open PR #1152), #921;
-`config.py` #708, #884, #922 (open PR #1169);
+`config.py` #708, #884;
 `remote.py` #737, #832, #944;
 `digest.py` #834;
 `storage/` #739, #760, #790, #833, #974, #975;

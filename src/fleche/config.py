@@ -246,6 +246,7 @@ whatever ``fleche.toml`` happens to live in a parent directory or ``$HOME``::
     root = true              # ignore any fleche.toml farther up the tree
 """
 
+import inspect
 import tomllib
 import logging
 import urllib.parse
@@ -586,14 +587,17 @@ def _cache_from_template(d: "dict[str, Any]") -> caches.BaseCache:
     read_only = d.pop("read_only", False)
     max_size = d.pop("max_size", None)
 
+    # Only the binding is guarded: a TypeError out of the builder's body is not
+    # about which arguments the config names, so it propagates as it is.
     try:
-        values_config, calls_config = builder(**d)
+        inspect.signature(builder).bind(**d)
     except TypeError as e:
         raise ValueError(
             f"Invalid arguments for cache template {template!r}: {e}. "
             f"Use an explicit 'values'/'calls' config for anything the "
             f"template doesn't cover."
         ) from None
+    values_config, calls_config = builder(**d)
 
     expanded: dict[str, Any] = {"values": values_config, "calls": calls_config}
     if read_only:
